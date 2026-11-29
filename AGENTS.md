@@ -20,6 +20,11 @@ changing behavior.
 - Never print, log or accept a token on the command line.
 - Docs: concise, present tense, in English.
 - Working artifacts (plans, todo lists, logs) are never committed.
+- Dependencies, Bun and GitHub Actions stay on their latest release; check
+  before adding or bumping one (`npm view <name> version`, the action's latest
+  release) and run `bun audit`. Bun's runtime ships inside every binary, so
+  its patch releases matter. Actions are pinned by commit SHA with the version
+  in a comment.
 
 ## Git
 

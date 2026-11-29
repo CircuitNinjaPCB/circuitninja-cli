@@ -11,16 +11,13 @@ import { tmpdir } from "node:os";
 import { join, relative as relativePath, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-/** Release platform → Bun's compile target. `-baseline` runs on x64 without AVX2. */
+/** Release platform → Bun's compile target. */
 export const PLATFORMS = {
 	"linux-x64": "bun-linux-x64",
-	"linux-x64-baseline": "bun-linux-x64-baseline",
 	"linux-x64-musl": "bun-linux-x64-musl",
-	"linux-x64-musl-baseline": "bun-linux-x64-musl-baseline",
 	"linux-arm64": "bun-linux-arm64",
 	"linux-arm64-musl": "bun-linux-arm64-musl",
 	"darwin-x64": "bun-darwin-x64",
-	"darwin-x64-baseline": "bun-darwin-x64-baseline",
 	"darwin-arm64": "bun-darwin-arm64",
 } as const;
 export type Platform = keyof typeof PLATFORMS;
@@ -52,36 +49,9 @@ export async function buildRelease(out: string, platforms: Platform[] = Object.k
 			await rm(stage, { recursive: true, force: true });
 		}
 	}
-	await assertDistinctBaselines(out, platforms);
 	await Bun.write(join(out, "SHA256SUMS"), `${sums.join("\n")}\n`);
 	await copyFile(join(ROOT, "install.sh"), join(out, "install.sh"));
 	return sums;
-}
-
-/**
- * For the host's own target Bun copies the running bun, whichever build that
- * is; on a host whose bun is a baseline build the default asset would come out
- * as baseline too. The two must differ.
- */
-async function assertDistinctBaselines(out: string, platforms: Platform[]): Promise<void> {
-	for (const platform of platforms) {
-		const baseline = `${platform}-baseline`;
-		if (!platforms.includes(baseline as Platform)) continue;
-		const binaries = await Promise.all(
-			[platform, baseline].map(async (name) => {
-				const stage = await mkdtemp(join(tmpdir(), `${NAME}-check-`));
-				try {
-					await run(["tar", "-xzf", join(out, `${NAME}-${name}.tar.gz`), "-C", stage, NAME]);
-					return createHash("sha256").update(await readFile(join(stage, NAME))).digest("hex");
-				} finally {
-					await rm(stage, { recursive: true, force: true });
-				}
-			})
-		);
-		if (binaries[0] === binaries[1]) {
-			throw new Error(`${NAME}-${platform} came out as the baseline build: this machine's bun is a baseline build. Build the release with a default bun, as CI does.`);
-		}
-	}
 }
 
 if (import.meta.main) {

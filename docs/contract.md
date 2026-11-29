@@ -184,8 +184,7 @@ curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/d
   so no Node.js, Bun or package manager is needed.
 - Platforms: Linux x64 and arm64 (glibc and musl), macOS x64 and arm64. On
   Apple silicon a shell running under Rosetta still gets the arm64 binary.
-  An x64 processor without AVX2 gets the baseline build. Another platform
-  exits non-zero and names it.
+  Another platform exits non-zero and names it.
 - The musl build is chosen only when the system's C library is musl: a glibc
   system with musl's loader also installed gets the glibc build. The musl
   build needs the system's C++ runtime, which Alpine adds with
@@ -217,9 +216,8 @@ curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/d
 Release assets, all from one tag `v<version>` that equals `package.json`'s
 version:
 
-- `circuitninja-<os>-<arch>[-musl][-baseline].tar.gz`, each holding one
-  `circuitninja` binary; `<os>` is `linux` or `darwin`, `<arch>` is `x64` or
-  `arm64`; `-baseline` exists for x64 only.
+- `circuitninja-<os>-<arch>[-musl].tar.gz`, each holding one `circuitninja`
+  binary; `<os>` is `linux` or `darwin`, `<arch>` is `x64` or `arm64`.
 - `SHA256SUMS`, in the format `sha256sum` reads.
 - `install.sh`, so the install command and the binaries come from the same
   release.

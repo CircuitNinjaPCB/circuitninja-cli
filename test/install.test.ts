@@ -114,9 +114,8 @@ async function setup() {
 
 const MUSL_LDD = "echo 'musl libc (x86_64)' >&2; exit 1";
 
-/** macOS's sysctl: whether the shell runs under Rosetta, and the CPU's leaf-7 features. */
-const fakeSysctl = (translated: 0 | 1, features: string) =>
-	`case "$2" in sysctl.proc_translated) echo ${translated} ;; machdep.cpu.leaf7_features) echo "${features}" ;; *) exit 1 ;; esac`;
+/** macOS's sysctl: whether the shell runs under Rosetta. */
+const fakeSysctl = (translated: 0 | 1) => `case "$2" in sysctl.proc_translated) echo ${translated} ;; *) exit 1 ;; esac`;
 
 const linuxX64 = (dir: string) => shims(dir, { uname: fakeUname("Linux", "x86_64"), ldd: "echo 'ldd (GNU libc) 2.40'" });
 
@@ -175,10 +174,9 @@ test("each platform gets its own binary", async () => {
 		// A glibc system with musl's tools installed is still glibc.
 		{ uname: fakeUname("Linux", "x86_64"), getconf: "echo glibc 2.40", ldd: MUSL_LDD, asset: "circuitninja-linux-x64" },
 		{ uname: fakeUname("Darwin", "arm64"), asset: "circuitninja-darwin-arm64" },
-		{ uname: fakeUname("Darwin", "x86_64"), sysctl: fakeSysctl(0, "SMEP AVX2 BMI2"), asset: "circuitninja-darwin-x64" },
-		{ uname: fakeUname("Darwin", "x86_64"), sysctl: fakeSysctl(0, "SMEP ERMS"), asset: "circuitninja-darwin-x64-baseline" },
+		{ uname: fakeUname("Darwin", "x86_64"), sysctl: fakeSysctl(0), asset: "circuitninja-darwin-x64" },
 		// A shell under Rosetta reports x86_64 on Apple silicon.
-		{ uname: fakeUname("Darwin", "x86_64"), sysctl: fakeSysctl(1, ""), asset: "circuitninja-darwin-arm64" },
+		{ uname: fakeUname("Darwin", "x86_64"), sysctl: fakeSysctl(1), asset: "circuitninja-darwin-arm64" },
 	];
 	for (const [index, { asset, ...commands }] of cases.entries()) {
 		const home = await setup();
@@ -347,7 +345,7 @@ test("another start failure on musl names its own reason, not the C++ runtime", 
 
 test("a binary the processor cannot run is reported as such and not installed", async () => {
 	const home = await setup();
-	// The way a build that needs AVX2 ends on a processor without it.
+	// The way a build ends on a processor it was not made for.
 	const release = await serveRelease(home, ["circuitninja-linux-x64"], { binary: "kill -ILL $$" });
 	try {
 		const result = await install({ HOME: home, CIRCUITNINJA_DOWNLOAD_URL: release.url }, await linuxX64(join(home, "shims")));

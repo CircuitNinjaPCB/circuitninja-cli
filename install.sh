@@ -100,27 +100,17 @@ platform() {
 	Linux)
 		libc=""
 		if is_musl; then libc=-musl; fi
-		echo "linux-$arch$libc$(baseline Linux "$arch")"
+		echo "linux-$arch$libc"
 		;;
 	Darwin)
 		# A shell under Rosetta reports x86_64 on Apple silicon.
 		if [ "$arch" = x64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
 			arch=arm64
 		fi
-		echo "darwin-$arch$(baseline Darwin "$arch")"
+		echo "darwin-$arch"
 		;;
 	*) fail "no build for $system. See https://github.com/CircuitNinjaPCB/circuitninja-cli for other ways to install." ;;
 	esac
-}
-
-# "-baseline" for an x64 processor without AVX2, which the default build needs.
-baseline() {
-	[ "$2" = x64 ] || return 0
-	case "$1" in
-	Linux) grep -q avx2 /proc/cpuinfo 2>/dev/null && return 0 ;;
-	Darwin) sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -q AVX2 && return 0 ;;
-	esac
-	echo -baseline
 }
 
 # musl only when the C library is musl: a glibc system may carry musl's
