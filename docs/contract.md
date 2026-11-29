@@ -100,6 +100,11 @@ Discovery commands:
   connection, or a request the server answered `401` to whose refresh then
   failed. Connecting and listing the tools change nothing and stay
   `retryable` on a network or server failure.
+- A tool the platform lists with `readOnlyHint: true` only reads, so calling
+  it again cannot act twice: its network or server failure stays `retryable`
+  and says nothing about checking the state. The CLI talks only to the
+  CircuitNinja platform and takes the platform's word for it. A tool listed
+  without the annotation, or with `false`, is treated as one that writes.
 - An MCP protocol error that names invalid parameters exits `2`; another
   exits `4`.
 - `--help` on any command prints its usage and does nothing else.

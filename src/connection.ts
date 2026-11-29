@@ -213,12 +213,14 @@ function neverSent(error: unknown): boolean {
 }
 
 /**
- * A tool call's failure. Once the request may have reached the server, the
- * tool may have acted, so the failure is never retryable (docs/contract.md
- * "Output").
+ * A tool call's failure. Once the request may have reached the server, a tool
+ * that writes may have acted, so its failure is never retryable; a tool listed
+ * read-only cannot act twice, so its failure keeps its own retryability
+ * (docs/contract.md "Output").
  */
-export function callFailure(failure: CliError, error?: unknown): CliError {
-	if (!failure.retryable || (error !== undefined && neverSent(error))) return failure;
+export function callFailure(failure: CliError, error?: unknown, tool?: Tool): CliError {
+	if (!failure.retryable || tool?.annotations?.readOnlyHint === true) return failure;
+	if (error !== undefined && neverSent(error)) return failure;
 	return new CliError(
 		failure.kind,
 		failure.code,

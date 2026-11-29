@@ -143,7 +143,7 @@ describe("+upload", () => {
 
 	test("a failure after the upload was sent is never retryable, and says to check first", async () => {
 		for (const failUpload of ["internal", "drop"] as const) {
-			await withPlatform({ failUpload }, async (failing) => {
+			await withPlatform({ failTool: { name: "upload_gerber", how: failUpload } }, async (failing) => {
 				const result = await run(["+upload", board, "--order", "ORD-7"], { on: failing });
 				expect({ failUpload, code: result.code, retryable: JSON.parse(result.stderr).retryable }).toEqual({
 					failUpload,

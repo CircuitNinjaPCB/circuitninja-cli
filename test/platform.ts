@@ -46,10 +46,10 @@ export type PlatformOptions = {
 	/** The largest request body /mcp accepts; larger ones answer 413. */
 	maxBodyBytes?: number;
 	/**
-	 * How upload_gerber fails after it is called: `internal` refuses with
+	 * A tool that fails after it is called, and how: `internal` refuses with
 	 * INTERNAL_SERVER_ERROR, `drop` closes the connection without answering.
 	 */
-	failUpload?: "internal" | "drop";
+	failTool?: { name: "upload_gerber" | "get_price_quote"; how: "internal" | "drop" };
 	/**
 	 * Answers upload_gerber with text only, no structured content, although the
 	 * tool declares an output schema; the server SDK would refuse to send it, so
@@ -83,13 +83,20 @@ const BILLS: Record<string, { invoice: Record<string, unknown> | null; payment_p
 	"ODD-1": { invoice: { status: "AWAITING_PAYMENT" }, payment_page_url: "file:///etc/passwd" },
 };
 
+const INTERNAL_FAILURE = {
+	isError: true,
+	content: [{ type: "text" as const, text: "INTERNAL_SERVER_ERROR: unexpected failure" }],
+};
+
 function buildServer(calls: Platform["calls"], version: string, options: PlatformOptions): McpServer {
 	const server = new McpServer({ name: "test-platform", version });
+	const failsInside = (name: string) => options.failTool?.name === name && options.failTool.how === "internal";
 	server.registerTool(
 		"get_price_quote",
 		{
 			title: "Price a board",
 			description: "Prices a board for a quantity.",
+			annotations: { readOnlyHint: true },
 			inputSchema: {
 				quantity: z.number().int().describe("Boards to make."),
 				layers: z.enum(["2", "4"]).optional(),
@@ -104,6 +111,7 @@ function buildServer(calls: Platform["calls"], version: string, options: Platfor
 		},
 		async (args) => {
 			calls.push({ name: "get_price_quote", arguments: args });
+			if (failsInside("get_price_quote")) return INTERNAL_FAILURE;
 			const payload = { total: args.quantity * 10, currency: "EUR" };
 			return { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload };
 		}
@@ -166,9 +174,7 @@ function buildServer(calls: Platform["calls"], version: string, options: Platfor
 		},
 		async (args) => {
 			calls.push({ name: "upload_gerber", arguments: args });
-			if (options.failUpload === "internal") {
-				return { isError: true, content: [{ type: "text", text: "INTERNAL_SERVER_ERROR: unexpected failure" }] };
-			}
+			if (failsInside("upload_gerber")) return INTERNAL_FAILURE;
 			const content = (args as { content?: string }).content ?? "";
 			const bytes = Buffer.from(content, "base64");
 			if (bytes.toString("base64") !== content) {
@@ -325,8 +331,8 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 				result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
 			});
 		}
-		if (options.failUpload === "drop" && call?.method === "tools/call" && call.params?.name === "upload_gerber") {
-			calls.push({ name: "upload_gerber", arguments: call.params });
+		if (options.failTool?.how === "drop" && call?.method === "tools/call" && call.params?.name === options.failTool.name) {
+			calls.push({ name: options.failTool.name, arguments: call.params });
 			request.socket.destroy();
 			return;
 		}
