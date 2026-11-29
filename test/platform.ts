@@ -41,6 +41,8 @@ export type Platform = {
 
 export type PlatformOptions = {
 	version?: string;
+	/** The guide the server sends at initialize; null sends none. */
+	instructions?: string | null;
 	/** Serves upload_gerber with `content` renamed, as a server the CLI is too old for. */
 	driftedUpload?: boolean;
 	/** The largest request body /mcp accepts; larger ones answer 413. */
@@ -83,13 +85,16 @@ const BILLS: Record<string, { invoice: Record<string, unknown> | null; payment_p
 	"ODD-1": { invoice: { status: "AWAITING_PAYMENT" }, payment_page_url: "file:///etc/passwd" },
 };
 
+export const PLATFORM_INSTRUCTIONS = "Price with get_price_quote, then submit_order.";
+
 const INTERNAL_FAILURE = {
 	isError: true,
 	content: [{ type: "text" as const, text: "INTERNAL_SERVER_ERROR: unexpected failure" }],
 };
 
 function buildServer(calls: Platform["calls"], version: string, options: PlatformOptions): McpServer {
-	const server = new McpServer({ name: "test-platform", version });
+	const instructions = options.instructions === undefined ? PLATFORM_INSTRUCTIONS : (options.instructions ?? undefined);
+	const server = new McpServer({ name: "test-platform", version }, { instructions });
 	const failsInside = (name: string) => options.failTool?.name === name && options.failTool.how === "internal";
 	server.registerTool(
 		"get_price_quote",
@@ -106,6 +111,9 @@ function buildServer(calls: Platform["calls"], version: string, options: Platfor
 				tags: z.array(z.string()).optional(),
 				kinds: z.array(z.enum(["smd", "tht"])).nullish(),
 				project_id: z.uuid().optional(),
+				boards: z
+					.array(z.object({ layers: z.number().describe("Copper layers."), finish: z.enum(["hasl", "enig"]).optional(), lead_time: z.number().int().min(24).max(240).multipleOf(24).optional() }))
+					.optional(),
 			},
 			outputSchema: { total: z.number(), currency: z.string() },
 		},

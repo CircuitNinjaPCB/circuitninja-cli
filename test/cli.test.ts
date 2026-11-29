@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { main } from "../src/cli";
 import { ExitCode } from "../src/errors";
 import { CredentialStore } from "../src/store";
-import { type Platform, type PlatformOptions, startPlatform, TOKEN } from "./platform";
+import { PLATFORM_INSTRUCTIONS, type Platform, type PlatformOptions, startPlatform, TOKEN } from "./platform";
 
 let platform: Platform;
 let home: string;
@@ -564,11 +564,47 @@ describe("a call that fails after it was sent", () => {
 	);
 });
 
-test("help --skill prints a SKILL.md built from the live tool list", async () => {
+describe("guide", () => {
+	test("prints the platform's guide, then every tool marked read when it only reads", async () => {
+		const result = await run(["guide"], { tty: true });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(result.stdout).toStartWith(`${PLATFORM_INSTRUCTIONS}\n`);
+		expect(result.stdout).toMatch(/get_price_quote +read +Price a board/);
+		expect(result.stdout).toMatch(/submit_order +Submit an order/);
+		expect(result.stdout).not.toMatch(/submit_order +read/);
+	});
+
+	test("answers JSON with the instructions and each tool's read_only", async () => {
+		const result = await run(["guide", "--json"]);
+		const data = JSON.parse(result.stdout);
+		expect(data.instructions).toBe(PLATFORM_INSTRUCTIONS);
+		expect(data.tools).toContainEqual({ name: "get_price_quote", title: "Price a board", read_only: true });
+		expect(data.tools).toContainEqual({ name: "submit_order", title: "Submit an order", read_only: false });
+	});
+
+	test("prints the tools alone when the server sends no guide", async () => {
+		await withPlatform({ instructions: null }, async (platform) => {
+			const result = await run(["guide"], { url: platform.url, tty: true });
+			expect(result.code).toBe(ExitCode.OK);
+			expect(result.stdout).toStartWith("Tools");
+			expect(JSON.parse((await run(["guide", "--json"], { url: platform.url })).stdout).instructions).toBeNull();
+		});
+	});
+});
+
+test("help --skill prints the repository's skill followed by the guide", async () => {
+	const skill = await readFile(join(import.meta.dir, "..", "skills", "circuitninja", "SKILL.md"), "utf8");
 	const result = await run(["help", "--skill"]);
 	expect(result.code).toBe(ExitCode.OK);
-	expect(result.stdout).toStartWith("---\nname: circuitninja\n");
-	expect(result.stdout).toContain("## get_price_quote: Price a board");
-	expect(result.stdout).toContain("--quantity");
-	expect(result.stdout).toContain("| `5` |");
+	expect(result.stdout).toStartWith(skill);
+	expect(result.stdout).toContain(PLATFORM_INSTRUCTIONS);
+	expect(result.stdout).toMatch(/get_price_quote +read +Price a board/);
+});
+
+test("a tool's --help lists the fields inside an array of objects", async () => {
+	const result = await run(["get_price_quote", "--help"]);
+	expect(result.stdout).toContain("--boards <array of objects>");
+	expect(result.stdout).toMatch(/\n {6}layers <number> \(required\)  Copper layers\./);
+	expect(result.stdout).toMatch(/\n {6}finish <hasl\|enig>\n/);
+	expect(result.stdout).toContain("      lead_time <integer 24..240, step 24>");
 });
