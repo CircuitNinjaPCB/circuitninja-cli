@@ -8,17 +8,21 @@ import { effectiveType, type JsonSchema } from "./arguments";
 import { CliError, ErrorKind } from "./errors";
 import type { ToolUse } from "./uses";
 
-/** The object branch of a schema: itself, or the branch of an anyOf/oneOf that has properties. */
-function objectOf(schema: JsonSchema | undefined): JsonSchema | undefined {
-	if (!schema || schema.properties) return schema;
-	return (schema.anyOf ?? schema.oneOf)?.find((branch) => branch.properties);
-}
-
-/** The schema of a field, by name or by a dotted path into nested objects. */
+/**
+ * The schema of a field, by name or by a dotted path into nested objects. In a
+ * union (anyOf/oneOf) the first branch that has the field answers.
+ */
 export function fieldSchema(schema: JsonSchema | undefined, path: string): JsonSchema | undefined {
-	let current = schema;
-	for (const segment of path.split(".")) current = objectOf(current)?.properties?.[segment];
-	return current;
+	if (!schema) return undefined;
+	const [segment = "", ...rest] = path.split(".");
+	const branches = schema.properties ? [schema] : (schema.anyOf ?? schema.oneOf ?? []);
+	for (const branch of branches) {
+		const field = branch.properties?.[segment];
+		if (!field) continue;
+		const found = rest.length ? fieldSchema(field, rest.join(".")) : field;
+		if (found) return found;
+	}
+	return undefined;
 }
 
 /**

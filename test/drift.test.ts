@@ -63,3 +63,10 @@ test("a nested field the command reads that is renamed breaks", () => {
 	object.required = ["state"];
 	expect(breakingChanges(PAY, recorded, [live])).toEqual(["get_amount_due no longer answers invoice.status"]);
 });
+
+test("a nested field found in any branch of a union is not gone", () => {
+	const live = tool("get_amount_due");
+	const invoice = props(live.outputSchema ?? {}).invoice as { anyOf: object[] };
+	invoice.anyOf = [{ type: "object", properties: { kind: { type: "string" } } }, ...invoice.anyOf];
+	expect(breakingChanges(PAY, recorded, [live])).toEqual([]);
+});

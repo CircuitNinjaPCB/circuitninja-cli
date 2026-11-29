@@ -1,6 +1,7 @@
 /** How transport and protocol failures map to exit codes. See docs/contract.md "Output" and "Exit Codes". */
 import { expect, test } from "bun:test";
 
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { callFailure, connectionFailure } from "../src/connection";
@@ -28,4 +29,18 @@ test("another protocol error exits 4; retryable while connecting, never once a t
 test("a call whose connection was refused never left, so it stays retryable", () => {
 	const error = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
 	expect(callFailure(connectionFailure(error), error).retryable).toBe(true);
+});
+
+test("an answer from the server is never read as a request that did not leave, whatever its text", () => {
+	for (const error of [
+		new StreamableHTTPError(502, "Error POSTing to endpoint: upstream ECONNREFUSED"),
+		new McpError(ErrorCode.InternalError, "S3: getaddrinfo ENOTFOUND bucket"),
+	]) {
+		expect(callFailure(connectionFailure(error), error).retryable).toBe(false);
+	}
+});
+
+test("only an error code, not a message, says the request did not leave", () => {
+	const error = new TypeError("fetch failed: ECONNREFUSED in the text only");
+	expect(callFailure(connectionFailure(error), error).retryable).toBe(false);
 });

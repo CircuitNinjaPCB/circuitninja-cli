@@ -314,7 +314,7 @@ class Runner {
 			if (answer === undefined) return;
 			const url = answer.payment_page_url;
 			if (typeof url !== "string") {
-				const reason = answer.invoice === null ? "it has no invoice yet" : `its invoice is ${answer.invoice.status}`;
+				const reason = answer.invoice == null ? "it has no invoice yet" : `its invoice is ${answer.invoice.status}`;
 				// The answer still tells the agent what the document is.
 				this.print(answer, `Invoice status: ${answer.invoice?.status ?? "no invoice yet"}`);
 				throw new CliError(ErrorKind.REFUSED, "NOTHING_TO_PAY", `Nothing to pay on order ${order}: ${reason}.`);

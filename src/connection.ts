@@ -151,13 +151,19 @@ export class Connection {
 	}
 }
 
-/** Errors that mean the request never left this machine. */
-const NEVER_SENT = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ConnectionRefused|Unable to connect/i;
+/**
+ * Error codes that mean the request never left this machine: a refused
+ * connection or an unresolved name, as Node and Bun report them.
+ */
+const NEVER_SENT_CODES = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN"]);
 
 function neverSent(error: unknown): boolean {
+	// The server answered both of these, so the request arrived; their text is
+	// the server's and may quote any error.
+	if (error instanceof StreamableHTTPError || error instanceof McpError) return false;
 	for (let current = error, depth = 0; current && depth < 5; depth++) {
-		const { code, message, cause } = current as { code?: unknown; message?: unknown; cause?: unknown };
-		if (NEVER_SENT.test(String(code ?? "")) || NEVER_SENT.test(String(message ?? ""))) return true;
+		const { code, cause } = current as { code?: unknown; cause?: unknown };
+		if (typeof code === "string" && NEVER_SENT_CODES.has(code)) return true;
 		current = cause;
 	}
 	return false;
