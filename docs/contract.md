@@ -65,9 +65,13 @@ Discovery commands:
 - The whole input comes as one JSON object: `--input '<json>'`,
   `--input @file.json`, or `--input -` for stdin. Flags override its fields.
 - A value `@path` reads the file's contents; `@@text` is the literal `@text`.
-- An unknown flag or a value the schema refuses fails before any request, with
-  exit code `2`.
-- `--dry-run` validates the input and prints the request without sending it.
+- The final arguments, from `--input` and flags together, are checked against
+  the tool's input schema: an unknown flag or field, a missing required field,
+  or a value the schema refuses fails before any request, with exit code `2`.
+- `--dry-run` checks the input and prints the request without sending it.
+- The CLI's own flags (`--json`, `--env`, `--dry-run`, `--help`, `-h`,
+  `--no-browser`, `--device`) are read anywhere on the line. A value that
+  starts with `--` is written `--flag=--value`.
 
 ## Output
 
@@ -89,7 +93,7 @@ Discovery commands:
 | `1` | The tool refused (a business refusal from the server). |
 | `2` | Invalid usage or input, caught before the request. |
 | `3` | Not signed in, token expired or revoked, or scope insufficient. |
-| `4` | Network failure or server error; the call may be retried. |
+| `4` | Network failure or server error. The error's `retryable` says whether trying again may help. |
 | `5` | The CLI is too old for the server; the message names the update command. |
 
 ## Sign-In
@@ -101,15 +105,19 @@ The client registers itself (dynamic client registration) and asks for the
 - **Browser on this machine:** authorization code with PKCE (S256), redirect
   to `http://127.0.0.1:<port>/callback` on a port the system picks. The port
   stays open until the token exchange ends, so a repeated redirect still gets
-  the signed-in page. `--no-browser` prints the link instead of opening it.
-  The sign-in waits five minutes.
-- **No browser** (SSH, sandbox, CI) or `--device`: the device authorization
-  grant (RFC 8628). The CLI prints the verification URL and a user code, then
-  polls the token endpoint until the user approves or the code expires.
+  the signed-in page. A request to that port without the sign-in's `state` is
+  answered and ignored. `--no-browser` prints the link instead of opening it,
+  for a browser on the same machine. The sign-in waits five minutes. An
+  abandoned or failed `+login` keeps the previous sign-in.
+- **Device code** (`--device`), for machines without a browser (SSH, sandbox,
+  CI): the device authorization grant (RFC 8628). The CLI prints the
+  verification URL and a user code, then polls the token endpoint until the
+  user approves or the code expires.
 
-The CLI picks the browser flow when it can open a browser and the device flow
-otherwise. Both give the same token; the user revokes it in the platform's
-settings like any other connected agent.
+The CLI opens the browser itself. When it cannot, it stops at once with exit
+code `3`, naming the ways in: `--no-browser`, `--device`, or
+`CIRCUITNINJA_TOKEN`. Both flows give the same token; the user revokes it in
+the platform's settings like any other connected agent.
 
 The device flow needs the platform's device authorization endpoint and its
 `/device` page; until the platform serves them, `--device` fails with exit
@@ -125,8 +133,13 @@ The CLI looks for a token in this order and uses the first it finds:
    environment.
 
 A token is never accepted as a command-line argument and never printed or
-logged. The CLI refreshes an expired access token with its refresh token
-before reporting exit code `3`.
+logged. An error about the credentials file names the file, never its content.
+
+A stored access token that expires within a minute is refreshed before the
+command connects, under a lock file beside the credentials
+(`credentials.json.lock`), so commands started together spend the single-use
+refresh token once. A token the server refuses with `401` is refreshed too.
+When the refresh is refused, the command exits `3` and asks for `+login`.
 
 ## Schema Cache And Drift
 
@@ -143,6 +156,7 @@ before reporting exit code `3`.
 - Default: `https://circuitninja.com/mcp`.
 - `--env dev|stage|prod` or `CIRCUITNINJA_URL` selects another platform.
 - Tokens and caches are kept per environment.
+- An address that answers `404` for the MCP endpoint exits `2`.
 
 ## Install
 
