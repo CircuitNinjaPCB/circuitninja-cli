@@ -549,6 +549,21 @@ test("a call answered 401 whose refresh then fails stays retryable: the tool nev
 	});
 });
 
+describe("a call that fails after it was sent", () => {
+	test.each(["internal", "drop"] as const)(
+		"(%s) to a tool listed read-only stays retryable, with no warning to check the state",
+		async (how) => {
+			await withPlatform({ failTool: { name: "get_price_quote", how } }, async (failing) => {
+				const result = await run(["get_price_quote", "--quantity", "1"], { url: failing.url });
+				expect(result.code).toBe(ExitCode.UNAVAILABLE);
+				expect(JSON.parse(result.stderr).retryable).toBe(true);
+				expect(result.stderr).not.toContain("may have acted");
+				expect(failing.calls.length).toBe(1);
+			});
+		}
+	);
+});
+
 test("help --skill prints a SKILL.md built from the live tool list", async () => {
 	const result = await run(["help", "--skill"]);
 	expect(result.code).toBe(ExitCode.OK);

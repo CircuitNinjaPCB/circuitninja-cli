@@ -268,34 +268,36 @@ class Runner {
 				this.io.stdout(terminalText(toolHelp(tool)));
 				return;
 			}
-			const args = await this.overTools(connection, (tools) =>
-				toolArguments(this.findTool(tools, name).inputSchema as JsonSchema, flags, this.sources())
-			);
+			const { tool, args } = await this.overTools(connection, async (tools) => {
+				const found = this.findTool(tools, name);
+				return { tool: found, args: await toolArguments(found.inputSchema as JsonSchema, flags, this.sources()) };
+			});
 			if (this.globals.dryRun) {
 				this.print({ tool: name, arguments: args });
 				return;
 			}
-			this.print(await this.invoke(connection, name, args));
+			this.print(await this.invoke(connection, tool, args));
 		});
 	}
 
 	/**
 	 * Calls a tool; its refusal becomes the matching exit code. A failure once
-	 * the request may have reached the server is never retryable.
+	 * the request may have reached the server is never retryable, unless the
+	 * tool is listed read-only.
 	 */
 	private async invoke(
 		connection: Connection,
-		name: string,
+		tool: Tool,
 		args: Record<string, unknown>,
 		timeoutMs?: number
 	): Promise<unknown> {
 		let result: CallToolResult;
 		try {
-			result = await connection.call(name, args, timeoutMs);
+			result = await connection.call(tool.name, args, timeoutMs);
 		} catch (error) {
-			throw callFailure(connectionFailure(error), error);
+			throw callFailure(connectionFailure(error), error, tool);
 		}
-		if (result.isError) throw callFailure(toolRefusal(refusalText(result)));
+		if (result.isError) throw callFailure(toolRefusal(refusalText(result)), undefined, tool);
 		return resultData(result);
 	}
 
@@ -317,7 +319,7 @@ class Runner {
 			this.print({ tool: use.tool, arguments: shown });
 			return undefined;
 		}
-		return this.invoke(connection, use.tool, args, timeoutMs);
+		return this.invoke(connection, tool, args, timeoutMs);
 	}
 
 	private async upload(argv: string[]): Promise<void> {
