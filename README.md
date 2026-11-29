@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/CircuitNinjaPCB/circuitninja-cli?style=flat-square&color=472e76"></a>
   <a href="https://github.com/CircuitNinjaPCB/circuitninja-cli/actions/workflows/release.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/CircuitNinjaPCB/circuitninja-cli/release.yml?branch=main&style=flat-square&label=CI&color=472e76"></a>
-  <img alt="Platforms: macOS, Linux" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Linux-472e76?style=flat-square">
+  <img alt="Platforms: macOS, Linux, Windows" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-472e76?style=flat-square">
 </p>
 
 <p align="center">
@@ -22,12 +22,20 @@
 
 ## Install
 
+macOS and Linux:
+
 ```sh
 curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh
 ```
 
-A single binary for macOS and Linux, x64 and arm64; no Node.js needed. Run the
-same command again to upgrade. Options: [Install](docs/contract.md#install).
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.ps1 | iex
+```
+
+A single binary for x64 and arm64; no Node.js needed. Run the same command
+again to upgrade. Options: [Install](docs/contract.md#install).
 
 ## Quick start
 

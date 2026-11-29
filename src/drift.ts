@@ -60,9 +60,12 @@ export function breakingChanges(use: ToolUse, recorded: Tool[], live: Tool[]): s
 	return problems;
 }
 
-/** The install command, which also upgrades the CLI in place (docs/contract.md "Install"). */
-export const INSTALL_COMMAND =
-	"curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh";
+const RELEASES = "https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download";
+
+/** The platform's install command, which also upgrades the CLI in place (docs/contract.md "Install"). */
+export function installCommand(platform: NodeJS.Platform = process.platform): string {
+	return platform === "win32" ? `irm ${RELEASES}/install.ps1 | iex` : `curl -fsSL ${RELEASES}/install.sh | sh`;
+}
 
 /** Throws exit code 5 when the live tool no longer fits the command. */
 export function assertFits(use: ToolUse, recorded: Tool[], live: Tool[]): Tool {
@@ -71,7 +74,7 @@ export function assertFits(use: ToolUse, recorded: Tool[], live: Tool[]): Tool {
 		throw new CliError(
 			ErrorKind.OUTDATED,
 			"SCHEMA_DRIFT",
-			`The platform changed under this CLI: ${problems.join("; ")}. Update the CLI: ${INSTALL_COMMAND}`
+			`The platform changed under this CLI: ${problems.join("; ")}. Update the CLI: ${installCommand()}`
 		);
 	}
 	return live.find((tool) => tool.name === use.tool) as Tool;
