@@ -50,6 +50,18 @@ export type PlatformOptions = {
 	 * INTERNAL_SERVER_ERROR, `drop` closes the connection without answering.
 	 */
 	failUpload?: "internal" | "drop";
+	/**
+	 * Answers upload_gerber with text only, no structured content, although the
+	 * tool declares an output schema; the server SDK would refuse to send it, so
+	 * the answer is written below the SDK.
+	 */
+	unstructuredUpload?: boolean;
+	/** The text submit_order refuses with. */
+	refusal?: string;
+	/** Answers every tools/call with 401, as when a token is revoked mid-session. */
+	unauthorizedCalls?: boolean;
+	/** Delays each OAuth metadata and token answer by this many ms, as on a slow network. */
+	slowAuthMs?: number;
 };
 
 /** As the platform's ordering tools take an order: its uid or pretty id. */
@@ -68,6 +80,7 @@ const BILLS: Record<string, { invoice: Record<string, unknown> | null; payment_p
 	},
 	"PAID-1": { invoice: { status: "PAID", total_amount: "1210.00", currency: "CZK" }, payment_page_url: null },
 	"NEW-1": { invoice: null, payment_page_url: null },
+	"ODD-1": { invoice: { status: "AWAITING_PAYMENT" }, payment_page_url: "file:///etc/passwd" },
 };
 
 function buildServer(calls: Platform["calls"], version: string, options: PlatformOptions): McpServer {
@@ -106,7 +119,9 @@ function buildServer(calls: Platform["calls"], version: string, options: Platfor
 			calls.push({ name: "submit_order", arguments: args });
 			return {
 				isError: true,
-				content: [{ type: "text", text: "BAD_REQUEST: thickness: 0.4 is not currently available. Available: 1.6" }],
+				content: [
+					{ type: "text", text: options.refusal ?? "BAD_REQUEST: thickness: 0.4 is not currently available. Available: 1.6" },
+				],
 			};
 		}
 	);
@@ -231,8 +246,11 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 		return token;
 	};
 
-	const http: Server = createServer(async (request, response) => {
+	const handle = async (request: IncomingMessage, response: import("node:http").ServerResponse) => {
 		const path = new URL(request.url ?? "/", "http://x").pathname;
+		if (options.slowAuthMs && (path.startsWith("/.well-known/") || path === "/token")) {
+			await new Promise((ok) => setTimeout(ok, options.slowAuthMs));
+		}
 		if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") {
 			// As the platform serves it: the origin, without a trailing slash.
 			return json(response, 200, { resource: origin, authorization_servers: [origin] });
@@ -294,6 +312,19 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 		}
 		const parsed = await body(request);
 		const call = parsed as { method?: string; params?: { name?: string } } | undefined;
+		if (options.unauthorizedCalls && call?.method === "tools/call") {
+			response.writeHead(401, { "WWW-Authenticate": `Bearer error="invalid_token"` }).end();
+			return;
+		}
+		if (options.unstructuredUpload && call?.method === "tools/call" && call.params?.name === "upload_gerber") {
+			calls.push({ name: "upload_gerber", arguments: call.params });
+			const payload = { status: "completed", item_id: "0190a000-0000-7000-8000-000000000001" };
+			return json(response, 200, {
+				jsonrpc: "2.0",
+				id: (parsed as { id?: unknown }).id,
+				result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
+			});
+		}
 		if (options.failUpload === "drop" && call?.method === "tools/call" && call.params?.name === "upload_gerber") {
 			calls.push({ name: "upload_gerber", arguments: call.params });
 			request.socket.destroy();
@@ -308,6 +339,11 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 		});
 		await server.connect(transport);
 		await transport.handleRequest(request, response, parsed);
+	};
+	// A client that gives up mid-request (a timeout) closes the stream under the
+	// handler; that ends this one request, never the test run.
+	const http: Server = createServer((request, response) => {
+		handle(request, response).catch(() => response.destroy());
 	});
 	await new Promise<void>((ok) => http.listen(0, "127.0.0.1", ok));
 	const { port } = http.address() as AddressInfo;

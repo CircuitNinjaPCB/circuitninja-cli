@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
-import { ErrorCode, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { type CallToolResult, CallToolResultSchema, ErrorCode, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import packageJson from "../package.json";
 import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
@@ -65,7 +65,25 @@ export function connectionFailure(error: unknown, endpoint?: URL): CliError {
 	return new CliError(ErrorKind.UNAVAILABLE, "NETWORK", `Cannot reach the platform: ${message}`, true);
 }
 
+/**
+ * Failures raised before a request reached any tool: the server answered 401,
+ * and the refresh that follows failed, or the token was the environment's.
+ * A tool call that fails with one of these is still retryable.
+ */
+const beforeAnyTool = new WeakSet<CliError>();
+
+function refusedBeforeTool(error: unknown): unknown {
+	if (error instanceof CliError) beforeAnyTool.add(error);
+	return error;
+}
+
+const FIXED_TOKEN_REFUSED =
+	"The platform refused the token in CIRCUITNINJA_TOKEN. Set a valid one, or unset it to use the sign-in of `circuitninja +login`.";
+
 export class Connection {
+	/** Whether this process has listed the tools from the server, not the cache. */
+	private listedLive = false;
+
 	private constructor(
 		readonly client: Client,
 		private readonly options: ConnectOptions
@@ -77,7 +95,7 @@ export class Connection {
 		const now = options.now ?? Date.now;
 		let token: string;
 		try {
-			token = fixed ?? (await refreshSignIn(store, target, undefined, now));
+			token = fixed ?? (await refreshSignIn(store, target, { now }));
 		} catch (error) {
 			throw connectionFailure(error, target.mcpUrl);
 		}
@@ -92,17 +110,22 @@ export class Connection {
 				return fetch(url, { ...init, headers });
 			};
 			const response = await send(token);
-			if (response.status !== 401 || fixed) return response;
+			if (response.status !== 401) return response;
 			await response.body?.cancel();
-			token = await refreshSignIn(store, target, token, now);
+			// The variable's token is never refreshed: it is the caller's to replace.
+			if (fixed) throw refusedBeforeTool(notSignedIn(FIXED_TOKEN_REFUSED));
+			try {
+				token = await refreshSignIn(store, target, { refused: token, now });
+			} catch (error) {
+				throw refusedBeforeTool(error);
+			}
 			return send(token);
 		};
 
 		const transport = new StreamableHTTPClientTransport(target.mcpUrl, { fetch: authorized });
-		// Answers are passed on as the server sent them, never judged against the
-		// tool's output schema: the tool has acted by then (docs/contract.md
-		// "Output"). Without this, the SDK judges them only in a process that
-		// listed the tools itself, so a cached tool list would change the outcome.
+		// The SDK compiles a validator for each listed tool's output schema; none
+		// is needed, since call() never judges an answer (docs/contract.md
+		// "Output"), and a pass-through one compiles nothing.
 		const client = new Client(
 			{ name: "circuitninja-cli", version: CLI_VERSION },
 			{ jsonSchemaValidator: { getValidator: () => (input) => ({ valid: true, data: input as never, errorMessage: undefined }) } }
@@ -113,6 +136,24 @@ export class Connection {
 			throw connectionFailure(error, options.target.mcpUrl);
 		}
 		return new Connection(client, options);
+	}
+
+	/** Whether the tool list came from the server in this process, not from the cache. */
+	get toolsAreLive(): boolean {
+		return this.listedLive;
+	}
+
+	/**
+	 * Calls a tool and returns its answer as the server sent it. Not the SDK's
+	 * callTool: that judges the answer against the tool's output schema when
+	 * this process listed the tools, after the tool has acted.
+	 */
+	async call(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<CallToolResult> {
+		return this.client.request(
+			{ method: "tools/call", params: { name, arguments: args } },
+			CallToolResultSchema,
+			timeoutMs === undefined ? undefined : { timeout: timeoutMs }
+		);
 	}
 
 	private get cachePath(): string {
@@ -142,6 +183,7 @@ export class Connection {
 		} catch (error) {
 			throw connectionFailure(error);
 		}
+		this.listedLive = true;
 		await writeCache(this.cachePath, { fetchedAt: now, serverVersion, tools } satisfies ToolListCache).catch(() => {});
 		return tools;
 	}
@@ -160,6 +202,7 @@ const NEVER_SENT_CODES = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUN
 function neverSent(error: unknown): boolean {
 	// The server answered both of these, so the request arrived; their text is
 	// the server's and may quote any error.
+	if (error instanceof CliError) return beforeAnyTool.has(error);
 	if (error instanceof StreamableHTTPError || error instanceof McpError) return false;
 	for (let current = error, depth = 0; current && depth < 5; depth++) {
 		const { code, cause } = current as { code?: unknown; cause?: unknown };

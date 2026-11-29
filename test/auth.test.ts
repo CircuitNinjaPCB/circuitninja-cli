@@ -7,7 +7,8 @@ import { CredentialStore } from "../src/store";
 import { resolveTarget } from "../src/target";
 import { startPlatform } from "./platform";
 
-import { CliOAuthProvider, login, startLoopbackReceiver } from "../src/auth";
+import { CliOAuthProvider, login, refreshSignIn, startLoopbackReceiver } from "../src/auth";
+import { CliError } from "../src/errors";
 
 test("the loopback receiver resolves with the code of a matching redirect", async () => {
 	const receiver = await startLoopbackReceiver("state-1");
@@ -98,6 +99,60 @@ test("during +login a refused client is forgotten, and the previous tokens stay"
 		await provider.invalidateCredentials("all");
 		await provider.invalidateCredentials("tokens");
 		expect(await store.get(target.key)).toEqual({ tokens });
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("a refresh gives up after its whole time budget, not after each request's", async () => {
+	// Each of the refresh's requests is quick enough alone; together they pass the budget.
+	const platform = await startPlatform({ slowAuthMs: 60 });
+	const home = await mkdtemp(join(tmpdir(), "circuitninja-auth-"));
+	try {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: home });
+		const target = resolveTarget(undefined, { CIRCUITNINJA_URL: platform.url });
+		const refreshToken = platform.issueRefreshToken();
+		await store.update(target.key, () => ({
+			client: { client_id: "test-client" },
+			tokens: { access_token: "old", token_type: "Bearer", refresh_token: refreshToken },
+			expiresAt: 0,
+		}));
+		const failure = await refreshSignIn(store, target, { timeoutMs: 150 }).catch((error: CliError) => error);
+		expect(failure).toBeInstanceOf(CliError);
+		expect((failure as CliError).code).toBe("REFRESH_FAILED");
+	} finally {
+		await platform.close();
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("two locks taken at once in one process do not overlap", async () => {
+	const home = await mkdtemp(join(tmpdir(), "circuitninja-auth-"));
+	try {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: home });
+		let inside = 0;
+		let overlapped = false;
+		const work = () =>
+			store.withLock(async () => {
+				inside++;
+				if (inside > 1) overlapped = true;
+				await new Promise((ok) => setTimeout(ok, 30));
+				inside--;
+			});
+		// The second starts while the first holds the lock.
+		await Promise.all([work(), new Promise((ok) => setTimeout(ok, 10)).then(work)]);
+		expect(overlapped).toBe(false);
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("a lock is reentrant within the work that holds it", async () => {
+	const home = await mkdtemp(join(tmpdir(), "circuitninja-auth-"));
+	try {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: home });
+		const inner = await store.withLock(() => store.withLock(async () => "inner"));
+		expect(inner).toBe("inner");
 	} finally {
 		await rm(home, { recursive: true, force: true });
 	}

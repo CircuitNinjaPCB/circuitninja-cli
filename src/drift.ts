@@ -60,6 +60,10 @@ export function breakingChanges(use: ToolUse, recorded: Tool[], live: Tool[]): s
 	return problems;
 }
 
+/** The install command, which also upgrades the CLI in place (docs/contract.md "Install"). */
+export const INSTALL_COMMAND =
+	"curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh";
+
 /** Throws exit code 5 when the live tool no longer fits the command. */
 export function assertFits(use: ToolUse, recorded: Tool[], live: Tool[]): Tool {
 	const problems = breakingChanges(use, recorded, live);
@@ -67,7 +71,7 @@ export function assertFits(use: ToolUse, recorded: Tool[], live: Tool[]): Tool {
 		throw new CliError(
 			ErrorKind.OUTDATED,
 			"SCHEMA_DRIFT",
-			`The platform changed under this CLI: ${problems.join("; ")}. Update the CLI by running its install command again.`
+			`The platform changed under this CLI: ${problems.join("; ")}. Update the CLI: ${INSTALL_COMMAND}`
 		);
 	}
 	return live.find((tool) => tool.name === use.tool) as Tool;

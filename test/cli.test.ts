@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { main } from "../src/cli";
 import { ExitCode } from "../src/errors";
 import { CredentialStore } from "../src/store";
-import { type Platform, startPlatform, TOKEN } from "./platform";
+import { type Platform, type PlatformOptions, startPlatform, TOKEN } from "./platform";
 
 let platform: Platform;
 let home: string;
@@ -31,7 +31,14 @@ type Run = { code: number; stdout: string; stderr: string };
 
 async function run(
 	argv: string[],
-	options: { token?: string | null; tty?: boolean; stdin?: string; url?: string; browser?: boolean } = {}
+	options: {
+		token?: string | null;
+		tty?: boolean;
+		stdin?: string;
+		url?: string;
+		browser?: boolean;
+		onOpen?: (url: string) => Promise<boolean>;
+	} = {}
 ): Promise<Run> {
 	const out: string[] = [];
 	const err: string[] = [];
@@ -41,14 +48,20 @@ async function run(
 		XDG_CACHE_HOME: join(home, "cache"),
 	};
 	if (options.token !== null) environ.CIRCUITNINJA_TOKEN = options.token ?? TOKEN;
+	// A pipe gives its text once; a second read finds it drained.
+	let stdin = options.stdin ?? "";
 	const code = await main({
 		argv,
 		environ,
 		stdout: (text) => out.push(text),
 		stderr: (text) => err.push(text),
-		readStdin: async () => options.stdin ?? "",
+		readStdin: async () => {
+			const text = stdin;
+			stdin = "";
+			return text;
+		},
 		isTty: options.tty ?? false,
-		openBrowser: async () => options.browser ?? false,
+		openBrowser: options.onOpen ?? (async () => options.browser ?? false),
 	});
 	return { code, stdout: out.join("\n"), stderr: err.join("\n") };
 }
@@ -175,9 +188,10 @@ describe("sign-in", () => {
 		expect(JSON.parse(result.stderr).code).toBe("NOT_SIGNED_IN");
 	});
 
-	test("a token the server refuses exits 3", async () => {
+	test("a token the server refuses exits 3 and says it was CIRCUITNINJA_TOKEN's", async () => {
 		const result = await run(["list"], { token: "wrong" });
 		expect(result.code).toBe(ExitCode.AUTH);
+		expect(JSON.parse(result.stderr).message).toContain("CIRCUITNINJA_TOKEN");
 	});
 
 	test("--device says the platform does not serve it yet, exit 3", async () => {
@@ -392,4 +406,154 @@ test("checking a schema with formats prints nothing beside the result", async ()
 		error.mockRestore();
 		log.mockRestore();
 	}
+});
+
+async function withPlatform<T>(options: PlatformOptions, work: (other: Platform) => Promise<T>): Promise<T> {
+	const other = await startPlatform(options);
+	try {
+		return await work(other);
+	} finally {
+		await other.close();
+	}
+}
+
+const credentialsPath = () => join(home, "config", "circuitninja", "credentials.json");
+
+async function damageCredentials(): Promise<void> {
+	await mkdir(join(home, "config", "circuitninja"), { recursive: true });
+	await writeFile(credentialsPath(), "{ broken");
+}
+
+describe("a credentials file the CLI cannot use", () => {
+	test("+logout sets a damaged file aside and signs out", async () => {
+		await damageCredentials();
+		const result = await run(["+logout"], { token: null });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(await readFile(`${credentialsPath()}.damaged`, "utf8")).toBe("{ broken");
+		expect(await stat(credentialsPath()).catch(() => undefined)).toBeUndefined();
+	});
+
+	test("+login sets a damaged file aside and goes on to the browser", async () => {
+		await damageCredentials();
+		let opened: URL | undefined;
+		const result = await run(["+login"], {
+			token: null,
+			onOpen: async (href) => {
+				opened = new URL(href);
+				// The user declines in the browser, which ends the sign-in at once.
+				const redirect = new URL(opened.searchParams.get("redirect_uri") ?? "");
+				redirect.searchParams.set("error", "access_denied");
+				redirect.searchParams.set("state", opened.searchParams.get("state") ?? "");
+				setTimeout(() => void fetch(redirect), 10);
+				return true;
+			},
+		});
+		expect(opened?.pathname).toBe("/authorize");
+		// stderr first says the browser was opened, then reports the error.
+		expect(JSON.parse(result.stderr.split("\n").at(-1) ?? "").message).toContain("access_denied");
+		expect(await readFile(`${credentialsPath()}.damaged`, "utf8")).toBe("{ broken");
+	});
+
+	test("valid JSON that is not an object is damaged too, and never written back", async () => {
+		await mkdir(join(home, "config", "circuitninja"), { recursive: true });
+		await writeFile(credentialsPath(), "[]");
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.AUTH);
+		expect(JSON.parse(result.stderr).code).toBe("CREDENTIALS_DAMAGED");
+		expect((await run(["+logout"], { token: null })).code).toBe(ExitCode.OK);
+		expect(await readFile(`${credentialsPath()}.damaged`, "utf8")).toBe("[]");
+	});
+
+	test("one the CLI cannot read exits 3, names it, and is not retryable", async () => {
+		await mkdir(credentialsPath(), { recursive: true });
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.AUTH);
+		const error = JSON.parse(result.stderr);
+		expect(error.message).toContain(credentialsPath());
+		expect(error.retryable).toBe(false);
+	});
+});
+
+describe("a tool list cached before a deploy", () => {
+	const cachePath = () => join(home, "cache", "circuitninja", `tools-${new URL(platform.url).host}.json`);
+
+	async function editCache(change: (tools: { name: string; inputSchema: { properties: Record<string, unknown> } }[]) => unknown) {
+		expect((await run(["list"])).code).toBe(ExitCode.OK);
+		const cache = JSON.parse(await readFile(cachePath(), "utf8"));
+		cache.tools = change(cache.tools);
+		await writeFile(cachePath(), JSON.stringify(cache));
+	}
+
+	test("a tool it does not know is looked up in a fresh list", async () => {
+		await editCache((tools) => tools.filter((tool) => tool.name !== "get_amount_due"));
+		const result = await run(["get_amount_due", "--order-id", "PAY-1"]);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(JSON.parse(result.stdout).payment_page_url).toContain("https://");
+	});
+
+	test("a flag it does not know is looked up in a fresh list, and stdin is read once", async () => {
+		await editCache((tools) =>
+			tools.map((tool) => {
+				if (tool.name === "get_price_quote") delete tool.inputSchema.properties.layers;
+				return tool;
+			})
+		);
+		const result = await run(["get_price_quote", "--input", "-", "--layers", "2"], { stdin: '{"quantity":3}' });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(platform.calls.at(-1)?.arguments).toEqual({ quantity: 3, layers: "2" });
+	});
+
+	test("a file named with @ is read once, even a pipe that gives its text once", async () => {
+		await editCache((tools) =>
+			tools.map((tool) => {
+				if (tool.name === "get_price_quote") delete tool.inputSchema.properties.layers;
+				return tool;
+			})
+		);
+		const fifo = join(home, "thickness");
+		Bun.spawnSync(["mkfifo", fifo]);
+		const writer = Bun.spawn(["sh", "-c", `printf 1.6 > "${fifo}"`]);
+		const result = await run(["get_price_quote", "--quantity", "1", "--thickness", `@${fifo}`, "--layers", "2"]);
+		writer.kill();
+		expect(result.code).toBe(ExitCode.OK);
+		expect(platform.calls.at(-1)?.arguments).toEqual({ quantity: 1, thickness: "1.6", layers: "2" });
+	}, 3000);
+
+	test("a flag unknown to the fresh list too is a usage error, exit 2", async () => {
+		const result = await run(["get_price_quote", "--quantity", "1", "--no-such-flag", "x"]);
+		expect(result.code).toBe(ExitCode.USAGE);
+	});
+});
+
+test("on a terminal, control characters in the server's refusal are dropped", async () => {
+	await withPlatform({ refusal: "NOT_FOUND: No order nope\u001b[31m." }, async (other) => {
+		const result = await run(["submit_order", "--order", "x"], { url: other.url, tty: true });
+		expect(result.code).toBe(ExitCode.REFUSED);
+		expect(result.stderr).toBe("error: No order nope[31m.");
+	});
+});
+
+test("a call answered 401 whose refresh then fails stays retryable: the tool never ran", async () => {
+	await withPlatform({ unauthorizedCalls: true }, async (other) => {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: join(home, "config") });
+		await store.update(new URL(other.url).host, () => ({
+			client: { client_id: "test-client" },
+			tokens: { access_token: TOKEN, token_type: "Bearer", refresh_token: other.issueRefreshToken() },
+		}));
+		other.tokenOutage(true);
+		const result = await run(["get_price_quote", "--quantity", "1"], { url: other.url, token: null });
+		expect(result.code).toBe(ExitCode.UNAVAILABLE);
+		const error = JSON.parse(result.stderr);
+		expect(error.code).toBe("REFRESH_FAILED");
+		expect(error.retryable).toBe(true);
+	});
+});
+
+test("help --skill prints a SKILL.md built from the live tool list", async () => {
+	const result = await run(["help", "--skill"]);
+	expect(result.code).toBe(ExitCode.OK);
+	expect(result.stdout).toStartWith("---\nname: circuitninja\n");
+	expect(result.stdout).toContain("## get_price_quote: Price a board");
+	expect(result.stdout).toContain("--quantity");
+	expect(result.stdout).toContain("| `5` |");
 });

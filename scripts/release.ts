@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative as relativePath, resolve } from "node:path";
+import { isAbsolute, join, relative as relativePath, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 /** Release platform → Bun's compile target. */
@@ -31,10 +31,26 @@ async function run(command: string[]): Promise<void> {
 	if (status !== 0) throw new Error(`${command.join(" ")} failed:\n${stderr}`);
 }
 
+const isWithin = (child: string, parent: string) => {
+	const relative = relativePath(parent, child);
+	return relative === "" || (!relative.startsWith("..") && !isAbsolute(relative));
+};
+
+/**
+ * The directory is emptied first, so it must be one of its own: outside the
+ * checkout, or below its ignored `dist/`.
+ */
+export function assertReleaseDir(out: string): void {
+	const target = resolve(out);
+	const dist = join(ROOT, "dist");
+	const ownDirectory = !isWithin(target, ROOT) || (isWithin(target, dist) && target !== dist);
+	if (isWithin(ROOT, target) || !ownDirectory) {
+		throw new Error(`refusing to empty ${out}: it is part of the checkout; use a directory outside it or below dist/`);
+	}
+}
+
 export async function buildRelease(out: string, platforms: Platform[] = Object.keys(PLATFORMS) as Platform[]): Promise<string[]> {
-	// The directory is emptied first, so it must be one of its own.
-	const relative = relativePath(out, ROOT);
-	if (relative === "" || !relative.startsWith("..")) throw new Error(`refusing to empty ${out}: it holds the checkout`);
+	assertReleaseDir(out);
 	await rm(out, { recursive: true, force: true });
 	await mkdir(out, { recursive: true });
 	const sums: string[] = [];
