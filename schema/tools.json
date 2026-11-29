@@ -1,0 +1,147 @@
+[
+	{
+		"name": "upload_gerber",
+		"title": "Upload Gerber file",
+		"description": "Attach a Gerber archive (zip) or file to an order item. Pass the bytes as base64 in content (up to 20 MiB) or a public https url the server downloads. To attach the file to an item that already exists, such as one create_order made, pass its id (an item_uid from create_order, or an id from get_order's items_without_files) as item_id; omit item_id only to add a new board. An item keeps every file uploaded to it, so uploading again does not replace the previous archive; remove that one with delete_gerber first. Once the file is stored the Gerber check runs; the reply says how long it takes and get_order carries its verdict.",
+		"inputSchema": {
+			"type": "object",
+			"properties": {
+				"order_uid": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 64,
+					"description": "The order's uid or pretty id, as returned by list_orders or create_order."
+				},
+				"item_id": {
+					"description": "The existing item to attach the file to: an item_uid from create_order or an id from get_order's items_without_files. Omit only to add a new item.",
+					"type": "string",
+					"format": "uuid",
+					"pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$"
+				},
+				"name": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 255,
+					"description": "Archive file name with extension, e.g. board.zip. Only Gerber archives are accepted: .zip, .rar, .7z and the tar family."
+				},
+				"content": {
+					"description": "Base64 file content.",
+					"type": "string",
+					"minLength": 1
+				},
+				"url": {
+					"description": "Public https URL of the file.",
+					"type": "string",
+					"format": "uri"
+				},
+				"sha256": {
+					"description": "Hex SHA-256 of the file you read. Send it whenever you can: it is what proves the bytes arrived intact, and a mismatch is refused before anything is stored.",
+					"type": "string",
+					"pattern": "^[0-9a-fA-F]{64}$"
+				}
+			},
+			"required": [
+				"order_uid",
+				"name"
+			],
+			"$schema": "http://json-schema.org/draft-07/schema#"
+		},
+		"outputSchema": {
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string"
+				},
+				"validation": {
+					"type": "object",
+					"properties": {
+						"typical_wait_seconds": {
+							"type": "number"
+						},
+						"next": {
+							"type": "string"
+						}
+					},
+					"required": [
+						"typical_wait_seconds",
+						"next"
+					],
+					"additionalProperties": false
+				}
+			},
+			"required": [
+				"status"
+			],
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"additionalProperties": false
+		},
+		"execution": {
+			"taskSupport": "forbidden"
+		}
+	},
+	{
+		"name": "get_amount_due",
+		"title": "Get amount due",
+		"description": "The order's billing document after review: amount, currency, bank reference (variable symbol), supplier bank details, status, and payment_page_url. Give the customer that URL to pay; it is their invoice page, which offers the bank details and their QR code, and a card payment where the document is eligible for one. Call this tool again to learn whether the document is settled. The invoice is null until the order has one. payment_page_url is null whenever nothing is owed on it, including a settled or already covered document. On a prepay order, paid_advance names the advance invoice the customer already paid, with the day it was paid; it is null when there is none.",
+		"inputSchema": {
+			"type": "object",
+			"properties": {
+				"order_id": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 64,
+					"description": "The order's id, uid or pretty id."
+				}
+			},
+			"required": [
+				"order_id"
+			],
+			"$schema": "http://json-schema.org/draft-07/schema#"
+		},
+		"outputSchema": {
+			"type": "object",
+			"properties": {
+				"invoice": {
+					"anyOf": [
+						{
+							"type": "object",
+							"properties": {
+								"status": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"status"
+							],
+							"additionalProperties": {}
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"supplier": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {}
+				},
+				"payment_page_url": {
+					"type": [
+						"string",
+						"null"
+					]
+				}
+			},
+			"required": [
+				"invoice",
+				"supplier",
+				"payment_page_url"
+			],
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"additionalProperties": false
+		},
+		"execution": {
+			"taskSupport": "forbidden"
+		}
+	}
+]

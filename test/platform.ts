@@ -3,12 +3,22 @@
  * endpoint: bearer auth, typed tools, refusals worded `CODE: message`. It is
  * a stand-in for the protocol, not a model of the platform's business rules.
  */
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+
+import snapshot from "../schema/tools.json";
+
+/** Descriptions are prose, copied from the snapshot rather than retyped. */
+function SNAPSHOT_DESCRIPTION(name: string): string {
+	const tool = (snapshot as { name: string; description?: string }[]).find((entry) => entry.name === name);
+	if (!tool?.description) throw new Error(`schema/tools.json has no ${name}`);
+	return tool.description;
+}
 
 export const TOKEN = "test-token";
 
@@ -29,7 +39,38 @@ export type Platform = {
 	close: () => Promise<void>;
 };
 
-function buildServer(calls: Platform["calls"], version: string): McpServer {
+export type PlatformOptions = {
+	version?: string;
+	/** Serves upload_gerber with `content` renamed, as a server the CLI is too old for. */
+	driftedUpload?: boolean;
+	/** The largest request body /mcp accepts; larger ones answer 413. */
+	maxBodyBytes?: number;
+	/**
+	 * How upload_gerber fails after it is called: `internal` refuses with
+	 * INTERNAL_SERVER_ERROR, `drop` closes the connection without answering.
+	 */
+	failUpload?: "internal" | "drop";
+};
+
+/** As the platform's ordering tools take an order: its uid or pretty id. */
+const OrderRef = z
+	.string()
+	.trim()
+	.min(1)
+	.max(64)
+	.describe("The order's uid or pretty id, as returned by list_orders or create_order.");
+
+/** The bills get_amount_due answers with, by order. */
+const BILLS: Record<string, { invoice: Record<string, unknown> | null; payment_page_url: string | null }> = {
+	"PAY-1": {
+		invoice: { status: "AWAITING_PAYMENT", total_amount: "1210.00", currency: "CZK", variable_symbol: "2026001" },
+		payment_page_url: "https://pay.example.test/invoices/1",
+	},
+	"PAID-1": { invoice: { status: "PAID", total_amount: "1210.00", currency: "CZK" }, payment_page_url: null },
+	"NEW-1": { invoice: null, payment_page_url: null },
+};
+
+function buildServer(calls: Platform["calls"], version: string, options: PlatformOptions): McpServer {
 	const server = new McpServer({ name: "test-platform", version });
 	server.registerTool(
 		"get_price_quote",
@@ -69,8 +110,92 @@ function buildServer(calls: Platform["calls"], version: string): McpServer {
 			};
 		}
 	);
+	// upload_gerber and get_amount_due as the platform serves them: the test
+	// "the test platform serves the snapshot's tools" keeps these equal to
+	// schema/tools.json.
+	server.registerTool(
+		"upload_gerber",
+		{
+			title: "Upload Gerber file",
+			description: UPLOAD_DESCRIPTION,
+			inputSchema: {
+				order_uid: OrderRef,
+				item_id: z
+					.uuidv7()
+					.optional()
+					.describe(
+						"The existing item to attach the file to: an item_uid from create_order or an id from get_order's items_without_files. Omit only to add a new item."
+					),
+				name: z
+					.string()
+					.trim()
+					.min(1)
+					.max(255)
+					.describe(
+						"Archive file name with extension, e.g. board.zip. Only Gerber archives are accepted: .zip, .rar, .7z and the tar family."
+					),
+				[options.driftedUpload ? "data" : "content"]: z.string().min(1).optional().describe("Base64 file content."),
+				url: z.string().url().optional().describe("Public https URL of the file."),
+				sha256: z
+					.string()
+					.regex(/^[0-9a-fA-F]{64}$/)
+					.optional()
+					.describe(
+						"Hex SHA-256 of the file you read. Send it whenever you can: it is what proves the bytes arrived intact, and a mismatch is refused before anything is stored."
+					),
+			},
+			outputSchema: {
+				status: z.string(),
+				validation: z.object({ typical_wait_seconds: z.number(), next: z.string() }).optional(),
+			},
+		},
+		async (args) => {
+			calls.push({ name: "upload_gerber", arguments: args });
+			if (options.failUpload === "internal") {
+				return { isError: true, content: [{ type: "text", text: "INTERNAL_SERVER_ERROR: unexpected failure" }] };
+			}
+			const content = (args as { content?: string }).content ?? "";
+			const bytes = Buffer.from(content, "base64");
+			if (bytes.toString("base64") !== content) {
+				return { isError: true, content: [{ type: "text", text: "BAD_REQUEST: content is not canonical base64." }] };
+			}
+			if (args.sha256 && createHash("sha256").update(bytes).digest("hex") !== args.sha256.toLowerCase()) {
+				return { isError: true, content: [{ type: "text", text: "BAD_REQUEST: sha256 does not match the content." }] };
+			}
+			const payload = {
+				status: "completed",
+				item_id: args.item_id ?? "0190a000-0000-7000-8000-000000000001",
+				file_id: "0190a000-0000-7000-8000-000000000002",
+				validation: { typical_wait_seconds: 60, next: "get_order" },
+			};
+			return { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload };
+		}
+	);
+	server.registerTool(
+		"get_amount_due",
+		{
+			title: "Get amount due",
+			description: AMOUNT_DUE_DESCRIPTION,
+			inputSchema: { order_id: OrderRef.describe("The order's id, uid or pretty id.") },
+			outputSchema: {
+				invoice: z.looseObject({ status: z.string() }).nullable(),
+				supplier: z.looseObject({}),
+				payment_page_url: z.string().nullable(),
+			},
+		},
+		async ({ order_id }) => {
+			calls.push({ name: "get_amount_due", arguments: { order_id } });
+			const bill = BILLS[order_id];
+			if (!bill) return { isError: true, content: [{ type: "text", text: `NOT_FOUND: No order ${order_id}.` }] };
+			const payload = { ...bill, supplier: { name: "Test Supplier s.r.o." } };
+			return { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload };
+		}
+	);
 	return server;
 }
+
+const UPLOAD_DESCRIPTION = SNAPSHOT_DESCRIPTION("upload_gerber");
+const AMOUNT_DUE_DESCRIPTION = SNAPSHOT_DESCRIPTION("get_amount_due");
 
 async function body(request: IncomingMessage): Promise<unknown> {
 	const chunks: Buffer[] = [];
@@ -88,7 +213,7 @@ async function form(request: IncomingMessage): Promise<URLSearchParams> {
 const json = (response: import("node:http").ServerResponse, status: number, value: unknown) =>
 	response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 
-export async function startPlatform(options: { version?: string } = {}): Promise<Platform> {
+export async function startPlatform(options: PlatformOptions = {}): Promise<Platform> {
 	const calls: Platform["calls"] = [];
 	const refreshes: string[] = [];
 	const refreshResources: (string | null)[] = [];
@@ -162,9 +287,20 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 				.end();
 			return;
 		}
+		const declared = Number(request.headers["content-length"] ?? 0);
+		if (options.maxBodyBytes !== undefined && declared > options.maxBodyBytes) {
+			request.resume();
+			return json(response, 413, { error: "payload_too_large" });
+		}
 		const parsed = await body(request);
+		const call = parsed as { method?: string; params?: { name?: string } } | undefined;
+		if (options.failUpload === "drop" && call?.method === "tools/call" && call.params?.name === "upload_gerber") {
+			calls.push({ name: "upload_gerber", arguments: call.params });
+			request.socket.destroy();
+			return;
+		}
 		if ((parsed as { method?: string } | undefined)?.method === "tools/list") lists++;
-		const server = buildServer(calls, options.version ?? "1.0.0");
+		const server = buildServer(calls, options.version ?? "1.0.0", options);
 		const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
 		response.on("close", () => {
 			void transport.close();

@@ -16,6 +16,7 @@ web-services). The CLI adds no rule and no bypass.
 - [Exit Codes](#exit-codes)
 - [Sign-In](#sign-in)
 - [Tokens](#tokens)
+- [Upload And Pay](#upload-and-pay)
 - [Schema Cache And Drift](#schema-cache-and-drift)
 - [Environments](#environments)
 - [Install](#install)
@@ -40,8 +41,8 @@ Hand-written commands start with `+`, so a server tool can never shadow one:
 | --- | --- |
 | `+login [--device]` | Signs in; see [Sign-In](#sign-in). |
 | `+logout` | Forgets the stored token. |
-| `+upload <file> [options]` | Reads a Gerber archive from disk and uploads it through `upload_gerber`. The file never passes through the agent's context. |
-| `+pay <order>` | Prints the payment page of an order and opens it when a browser is available. |
+| `+upload <file> --order <order> [--item <item>]` | Uploads a Gerber archive from disk through `upload_gerber`; see [Upload And Pay](#upload-and-pay). |
+| `+pay <order>` | Prints the payment page of an order and opens it when a browser is available; see [Upload And Pay](#upload-and-pay). |
 
 Discovery commands:
 
@@ -84,6 +85,22 @@ Discovery commands:
   `error: <message>` line.
 - The CLI never prompts. A missing input is an error that names the flag to
   pass.
+- The answer is printed as the server sent it. The CLI does not judge it
+  against the tool's output schema: by the time an answer arrives the tool
+  has acted, and refusing the answer would hide an action that happened. The
+  output fields a hand-written command reads are guarded by the drift check
+  ([Schema Cache And Drift](#schema-cache-and-drift)).
+- A tool call that fails after its request may have reached the server is
+  never `retryable`, whatever the failure: a lost connection, a server error,
+  a timeout, an `INTERNAL_SERVER_ERROR` refusal, or an error in the MCP
+  protocol itself. The tool may have acted, and calling it again could act
+  twice, so the message says to check the state with a reading tool first.
+  Only a call whose request never left, such as a refused connection, is
+  `retryable`. Connecting and listing the tools change nothing and stay
+  `retryable` on a network or server failure.
+- An MCP protocol error that names invalid parameters exits `2`; another
+  exits `4`.
+- `--help` on any command prints its usage and does nothing else.
 
 ## Exit Codes
 
@@ -91,7 +108,7 @@ Discovery commands:
 | --- | --- |
 | `0` | Success. |
 | `1` | The tool refused (a business refusal from the server). |
-| `2` | Invalid usage or input, caught before the request. |
+| `2` | Invalid usage or input: caught before the request, or parameters the server's protocol layer rejects. |
 | `3` | Not signed in, token expired or revoked, or scope insufficient. |
 | `4` | Network failure or server error. The error's `retryable` says whether trying again may help. |
 | `5` | The CLI is too old for the server; the message names the update command. |
@@ -154,15 +171,60 @@ token already refreshed by another uses the new one.
 - A `+login` whose client the server refuses forgets that client, so the next
   `+login` registers again.
 
+## Upload And Pay
+
+`+upload <file> --order <order> [--item <item>]`:
+
+- Reads the file and calls `upload_gerber` with the order, the item when
+  given, the file's base name as `name`, the bytes as padded base64 in
+  `content`, and their hex SHA-256 in `sha256`, so the server can prove the
+  bytes arrived intact. Without `--item` the server adds a new item; the
+  platform's contract says when that is wanted.
+- The file never passes through the agent's context: the CLI prints no file
+  content. `--dry-run` prints the call with `content` replaced by the file's
+  size in bytes.
+- The call may take up to 5 minutes: the server stores the file and waits for
+  its finalization. An empty file exits `2`.
+- Prints the tool's answer: the item and file ids and the finalization
+  `status`. A status other than `completed` is the server's answer, not a
+  failure, and exits `0`.
+- A file the CLI cannot read exits `2`. A body larger than the endpoint
+  accepts (`413`) exits `2` and says the file is too large.
+
+`+pay <order>`:
+
+- Calls `get_amount_due` and prints its answer. When the answer names a
+  `payment_page_url`, the CLI prints it and opens it in the browser, unless
+  `--no-browser` is given or there is no browser.
+- When there is no `payment_page_url`, nothing is owed: it still prints the
+  answer, then exits `1` with code `NOTHING_TO_PAY` and the invoice's status,
+  or says the order has no invoice yet when `invoice` is null.
+- The CLI pays nothing, confirms nothing and stores no payment detail. The
+  customer pays on that page; `+pay` or `get_amount_due` again tells whether
+  the document is settled.
+
 ## Schema Cache And Drift
 
 - The tool list is cached per environment in
   `$XDG_CACHE_HOME/circuitninja/` for 24 hours, and fetched again earlier when
   the server reports another version at connect.
-- Hand-written commands are typed from a committed snapshot of `tools/list`
-  (`schema/tools.json`). At run time the CLI compares the live schema of each
-  tool a hand-written command uses with the snapshot; a breaking difference
-  fails with exit code `5` instead of sending a stale request.
+- Hand-written commands are typed from a committed snapshot of the tools they
+  use (`schema/tools.json`, the tools' entries from `tools/list`). Each
+  command names the input fields it sends and the output fields it reads.
+- At run time the CLI compares the live schema of each tool a hand-written
+  command uses with the snapshot. A hand-written command reads that schema
+  from `tools/list` on every run, never from the cache, because the server's
+  version does not change with each deploy. A breaking difference fails with exit code
+  `5` and asks to update the CLI, instead of sending a stale request:
+  - a field the command sends is gone or has another type;
+  - an input field the command does not send became required;
+  - a field the command reads is gone from the output or has another type;
+    a read field may be a nested path such as `invoice.status`.
+  Any other change, such as a new optional field or a new description, is
+  not breaking.
+- `bun scripts/snapshot-tools.ts` refreshes the snapshot from a signed-in
+  platform. The test platform serves these tools exactly as the snapshot
+  records them, and a test keeps the two equal.
 
 ## Environments
 

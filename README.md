@@ -15,7 +15,8 @@ curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/d
 ```sh
 circuitninja +login
 circuitninja list
-circuitninja +upload board.zip
+circuitninja +upload board.zip --order D0000B7
+circuitninja +pay O000079
 ```
 
 With Node.js 20 or later, `npx -y @circuitninja/cli` works too.

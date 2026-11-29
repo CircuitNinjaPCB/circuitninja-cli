@@ -1,15 +1,24 @@
 /** The command line: global flags, discovery commands, `+` commands, and one command per tool. */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
+import { parseArgs } from "node:util";
 
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 
-import { describeFlags, type InputSources, type JsonSchema, toolArguments } from "./arguments";
+import snapshot from "../schema/tools.json";
+import { checkArguments, describeFlags, type InputSources, type JsonSchema, toolArguments } from "./arguments";
+import { assertFits } from "./drift";
 import { login } from "./auth";
-import { CLI_VERSION, Connection, connectionFailure } from "./connection";
+import { CLI_VERSION, callFailure, Connection, connectionFailure } from "./connection";
 import { CliError, ErrorKind, ExitCode, type ExitCodeValue, toolRefusal, usage } from "./errors";
 import { CredentialStore } from "./store";
 import { resolveTarget, type Target } from "./target";
+import { PAY, type ToolUse, UPLOAD } from "./uses";
+
+/** The tools the hand-written commands were written against. */
+const RECORDED = snapshot as unknown as Tool[];
 
 export type Io = {
 	argv: string[];
@@ -41,6 +50,9 @@ Usage:
 Commands:
   +login [--device] [--no-browser]   Sign in.
   +logout                            Forget the stored sign-in.
+  +upload <file> --order <order> [--item <item>]
+                                     Upload a Gerber archive to an order.
+  +pay <order> [--no-browser]        Print and open the order's payment page.
   list                               List the platform's tools.
   search <text>                      Find tools by name or description.
   get <tool>                         Show a tool's input and output schema.
@@ -151,9 +163,18 @@ class Runner {
 			this.print({ version: CLI_VERSION }, CLI_VERSION);
 			return;
 		}
+		const commandUsage = this.globals.help && Object.hasOwn(COMMAND_USAGE, command) ? COMMAND_USAGE[command] : undefined;
+		if (commandUsage) {
+			this.io.stdout(commandUsage);
+			return;
+		}
 		switch (command) {
 			case "+login":
 				return this.login();
+			case "+upload":
+				return this.upload(args);
+			case "+pay":
+				return this.pay(args);
 			case "+logout":
 				await this.store.forget(this.target.key);
 				this.print({ signed_out: true }, "Signed out.");
@@ -204,14 +225,103 @@ class Runner {
 				this.print({ tool: name, arguments: args });
 				return;
 			}
-			let result: CallToolResult;
-			try {
-				result = (await connection.client.callTool({ name, arguments: args })) as CallToolResult;
-			} catch (error) {
-				throw connectionFailure(error);
+			this.print(await this.invoke(connection, name, args));
+		});
+	}
+
+	/**
+	 * Calls a tool; its refusal becomes the matching exit code. A failure once
+	 * the request may have reached the server is never retryable.
+	 */
+	private async invoke(
+		connection: Connection,
+		name: string,
+		args: Record<string, unknown>,
+		timeoutMs?: number
+	): Promise<unknown> {
+		let result: CallToolResult;
+		try {
+			result = (await connection.client.callTool(
+				{ name, arguments: args },
+				undefined,
+				timeoutMs === undefined ? undefined : { timeout: timeoutMs }
+			)) as CallToolResult;
+		} catch (error) {
+			throw callFailure(connectionFailure(error), error);
+		}
+		if (result.isError) throw callFailure(toolRefusal(refusalText(result)));
+		return resultData(result);
+	}
+
+	/**
+	 * A hand-written command's call: the live tool must still fit the command
+	 * (exit 5 otherwise), and the arguments must fit the live tool. Returns
+	 * undefined on --dry-run, after printing the call as `shown`.
+	 */
+	private async callFitting(
+		connection: Connection,
+		use: ToolUse,
+		args: Record<string, unknown>,
+		shown: Record<string, unknown> = args,
+		timeoutMs?: number
+	): Promise<unknown> {
+		const tool = assertFits(use, RECORDED, await connection.tools({ fresh: true }));
+		checkArguments(tool.inputSchema as JsonSchema, args);
+		if (this.globals.dryRun) {
+			this.print({ tool: use.tool, arguments: shown });
+			return undefined;
+		}
+		return this.invoke(connection, use.tool, args, timeoutMs);
+	}
+
+	private async upload(argv: string[]): Promise<void> {
+		const { positionals, values } = parseCommand(argv, { order: { type: "string" }, item: { type: "string" } }, UPLOAD_USAGE);
+		const [path] = positionals;
+		if (positionals.length !== 1 || !path || !values.order) throw usage(UPLOAD_USAGE);
+		let bytes: Buffer;
+		try {
+			bytes = await readFile(path);
+		} catch (error) {
+			throw usage(`Cannot read ${path}: ${(error as NodeJS.ErrnoException).code ?? String(error)}.`);
+		}
+		if (bytes.length === 0) throw usage(`${path} is empty.`);
+		const args: Record<string, unknown> = {
+			order_uid: values.order,
+			...(values.item === undefined ? {} : { item_id: values.item }),
+			name: basename(path),
+			content: bytes.toString("base64"),
+			sha256: createHash("sha256").update(bytes).digest("hex"),
+		};
+		await this.withConnection(async (connection) => {
+			// The content is never printed: only its size stands in for it.
+			const answer = await this.callFitting(
+				connection,
+				UPLOAD,
+				args,
+				{ ...args, content: `<${bytes.length} bytes>` },
+				UPLOAD_TIMEOUT_MS
+			);
+			if (answer !== undefined) this.print(answer);
+		});
+	}
+
+	private async pay(argv: string[]): Promise<void> {
+		const { positionals } = parseCommand(argv, {}, PAY_USAGE);
+		const [order] = positionals;
+		if (positionals.length !== 1 || !order) throw usage(PAY_USAGE);
+		await this.withConnection(async (connection) => {
+			const answer = (await this.callFitting(connection, PAY, { order_id: order })) as AmountDue | undefined;
+			if (answer === undefined) return;
+			const url = answer.payment_page_url;
+			if (typeof url !== "string") {
+				const reason = answer.invoice == null ? "it has no invoice yet" : `its invoice is ${answer.invoice.status}`;
+				// The answer still tells the agent what the document is.
+				this.print(answer, `Invoice status: ${answer.invoice?.status ?? "no invoice yet"}`);
+				throw new CliError(ErrorKind.REFUSED, "NOTHING_TO_PAY", `Nothing to pay on order ${order}: ${reason}.`);
 			}
-			if (result.isError) throw toolRefusal(refusalText(result));
-			this.print(resultData(result));
+			this.print(answer, `Pay at: ${url}\nInvoice status: ${answer.invoice?.status ?? "unknown"}`);
+			// The page is printed first: a browser that does not open costs nothing.
+			if (!this.globals.noBrowser) await this.io.openBrowser(url);
 		});
 	}
 
@@ -239,6 +349,40 @@ class Runner {
 			this.io.stderr(`Opened the browser to sign in. If it did not open, visit:\n${url.href}`);
 		});
 		this.print({ signed_in: true, environment: this.target.key }, `Signed in to ${this.target.mcpUrl.origin}.`);
+	}
+}
+
+const UPLOAD_USAGE = "Usage: circuitninja +upload <file> --order <order> [--item <item>]";
+const PAY_USAGE = "Usage: circuitninja +pay <order> [--no-browser]";
+
+/** The usage `--help` prints for each command the CLI owns. */
+const COMMAND_USAGE: Record<string, string> = {
+	"+login": "Usage: circuitninja +login [--device] [--no-browser]",
+	"+logout": "Usage: circuitninja +logout",
+	"+upload": UPLOAD_USAGE,
+	"+pay": PAY_USAGE,
+	list: "Usage: circuitninja list",
+	search: "Usage: circuitninja search <text>",
+	get: "Usage: circuitninja get <tool>",
+};
+
+/** Room for the server to store the file and wait for its finalization. */
+const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** The fields of get_amount_due's answer that +pay reads (PAY.reads). */
+type AmountDue = { invoice: { status: string } | null; payment_page_url: string | null };
+
+type CommandOptions = Record<string, { type: "string" | "boolean" }>;
+
+/** A hand-written command's own flags; anything else is a usage error. */
+function parseCommand(argv: string[], options: CommandOptions, usageText: string) {
+	try {
+		return parseArgs({ args: argv, options, allowPositionals: true, strict: true }) as {
+			positionals: string[];
+			values: Record<string, string | undefined>;
+		};
+	} catch (error) {
+		throw usage(`${error instanceof Error ? error.message : String(error)}\n${usageText}`);
 	}
 }
 

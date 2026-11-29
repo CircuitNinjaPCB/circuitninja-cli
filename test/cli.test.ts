@@ -60,6 +60,8 @@ describe("discovery", () => {
 		expect(JSON.parse(result.stdout)).toEqual([
 			{ name: "get_price_quote", title: "Price a board" },
 			{ name: "submit_order", title: "Submit an order" },
+			{ name: "upload_gerber", title: "Upload Gerber file" },
+			{ name: "get_amount_due", title: "Get amount due" },
 		]);
 	});
 
@@ -198,7 +200,12 @@ describe("sign-in", () => {
 describe("output", () => {
 	test("on a terminal, list prints aligned rows instead of JSON", async () => {
 		const result = await run(["list"], { tty: true });
-		expect(result.stdout.split("\n")).toEqual(["get_price_quote  Price a board", "submit_order     Submit an order"]);
+		expect(result.stdout.split("\n")).toEqual([
+			"get_price_quote  Price a board",
+			"submit_order     Submit an order",
+			"upload_gerber    Upload Gerber file",
+			"get_amount_due   Get amount due",
+		]);
 	});
 
 	test("on a terminal, an error is one readable line", async () => {

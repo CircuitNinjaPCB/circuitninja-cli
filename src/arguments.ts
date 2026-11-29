@@ -216,7 +216,8 @@ const fieldOf = (error: ErrorObject) => {
 };
 
 /** Checks the final arguments against the tool's schema, so a bad value fails before the request. */
-function checkArguments(schema: JsonSchema, args: Record<string, unknown>): void {
+/** Checks a tool call against the tool's input schema; a misfit is a usage error. */
+export function checkArguments(schema: JsonSchema, args: Record<string, unknown>): void {
 	const { $schema: _dialect, ...plain } = schema as JsonSchema & { $schema?: string };
 	let validate: ReturnType<typeof ajv.compile>;
 	try {
