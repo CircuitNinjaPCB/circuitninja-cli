@@ -59,22 +59,27 @@ Discovery commands:
 - Values are coerced by the schema: a field typed string stays a string even
   when it looks like a number.
 - A single value given to an array field becomes a one-item array.
-- Object and array fields, or the whole input, come as JSON: `--json '<json>'`,
-  `--json @file.json`, or `--json -` for stdin. Flags override fields of the
-  JSON input.
-- `key=@path` reads a file's contents as the field's string value.
+- An object field takes JSON. An array field takes JSON (`[...]`) or repeats:
+  `--tags a --tags b`.
+- A boolean field is `--flag`, `--no-flag`, or `--flag true|false`.
+- The whole input comes as one JSON object: `--input '<json>'`,
+  `--input @file.json`, or `--input -` for stdin. Flags override its fields.
+- A value `@path` reads the file's contents; `@@text` is the literal `@text`.
 - An unknown flag or a value the schema refuses fails before any request, with
   exit code `2`.
 - `--dry-run` validates the input and prints the request without sending it.
 
 ## Output
 
-- `--json`: the tool's structured result on stdout, nothing else. Errors go to
-  stderr as one JSON object `{ "code", "message", "retryable" }`.
-- Without `--json` and on a terminal (TTY): a readable rendering of the same
-  result.
-- Without a TTY: no spinner, no colour, no prompt. A missing input is an error
-  that names the flag to pass.
+- `--json`, and always when stdout is not a terminal: the tool's structured
+  result on stdout as JSON, nothing else. Errors go to stderr as one JSON
+  object `{ "code", "message", "retryable" }`. `code` is the server's refusal
+  code (`NOT_FOUND`, `BAD_REQUEST`, …) or the CLI's own (`USAGE`,
+  `NOT_SIGNED_IN`, …).
+- On a terminal without `--json`: lists as aligned rows, errors as one
+  `error: <message>` line.
+- The CLI never prompts. A missing input is an error that names the flag to
+  pass.
 
 ## Exit Codes
 
@@ -94,7 +99,10 @@ The client registers itself (dynamic client registration) and asks for the
 `ordering` scope.
 
 - **Browser on this machine:** authorization code with PKCE (S256), redirect
-  to a loopback port the system picks.
+  to `http://127.0.0.1:<port>/callback` on a port the system picks. The port
+  stays open until the token exchange ends, so a repeated redirect still gets
+  the signed-in page. `--no-browser` prints the link instead of opening it.
+  The sign-in waits five minutes.
 - **No browser** (SSH, sandbox, CI) or `--device`: the device authorization
   grant (RFC 8628). The CLI prints the verification URL and a user code, then
   polls the token endpoint until the user approves or the code expires.
@@ -112,8 +120,9 @@ code `3` and says so.
 The CLI looks for a token in this order and uses the first it finds:
 
 1. `CIRCUITNINJA_TOKEN` environment variable.
-2. The OS keychain.
-3. `~/.config/circuitninja/credentials.json`, mode `0600`.
+2. `$XDG_CONFIG_HOME/circuitninja/credentials.json` (default
+   `~/.config/circuitninja/credentials.json`), mode `0600`, one entry per
+   environment.
 
 A token is never accepted as a command-line argument and never printed or
 logged. The CLI refreshes an expired access token with its refresh token
@@ -121,8 +130,9 @@ before reporting exit code `3`.
 
 ## Schema Cache And Drift
 
-- The tool list is cached per environment for 24 hours and revalidated
-  earlier when the server reports a new version.
+- The tool list is cached per environment in
+  `$XDG_CACHE_HOME/circuitninja/` for 24 hours, and fetched again earlier when
+  the server reports another version at connect.
 - Hand-written commands are typed from a committed snapshot of `tools/list`
   (`schema/tools.json`). At run time the CLI compares the live schema of each
   tool a hand-written command uses with the snapshot; a breaking difference
