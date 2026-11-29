@@ -19,8 +19,6 @@ circuitninja +upload board.zip --order D0000B7
 circuitninja +pay O000079
 ```
 
-With Node.js 20 or later, `npx -y @circuitninja/cli` works too.
-
 The CLI builds its commands from the CircuitNinja MCP server at run time, so
 it always matches the deployed platform. See [docs/contract.md](docs/contract.md)
 for commands, arguments, output, exit codes and sign-in.
