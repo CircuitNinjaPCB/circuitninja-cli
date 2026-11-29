@@ -50,7 +50,25 @@ Discovery commands:
 | `list` | One line per tool: name and title. |
 | `search <text>` | Tools whose name, title or description match. |
 | `get <tool>` | The tool's full input and output schema. |
-| `help --skill` | Prints a SKILL.md for agents, built from the live tool list: how to call the CLI, the exit codes, and every tool with its title, description and flags. |
+| `guide` | The platform's ordering guide (the `instructions` its MCP server sends at `initialize`), then every tool with its title, marked `read` when it is listed with `readOnlyHint: true`. With `--json`: `{ "instructions", "tools": [{ "name", "title", "read_only" }] }`. A server that sends no instructions prints the tools alone. |
+| `help --skill` | Prints the [skill](#skill) followed by the output of `guide`, as one SKILL.md for an agent that cannot run `guide` itself. |
+
+`<tool> --help` prints the tool's description and one line per flag. A flag
+that takes an object, or an array of objects, is followed by one indented
+line per field of that object, with its type, `(required)` and its
+description, one level deep.
+
+### Skill
+
+`skills/circuitninja/SKILL.md` is the agent skill, in the Agent Skills format
+(`skills/<name>/SKILL.md`), so generic installers find it in the repository:
+`gh skill install CircuitNinjaPCB/circuitninja-cli circuitninja`, or
+`npx skills add CircuitNinjaPCB/circuitninja-cli`. It describes the CLI only:
+how to call a tool, the hand-written commands, output, exit codes and retries.
+Everything the platform decides (its tools, their order, its rules) comes at
+run time from `guide` and `<tool> --help`, so an installed skill does not go
+stale when the platform changes. The binary carries the same file for
+`help --skill`.
 
 ## Arguments
 

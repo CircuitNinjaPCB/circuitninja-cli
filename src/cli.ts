@@ -13,7 +13,7 @@ import { assertFits } from "./drift";
 import { login, printable } from "./auth";
 import { CLI_VERSION, callFailure, Connection, connectionFailure } from "./connection";
 import { CliError, ErrorKind, ExitCode, type ExitCodeValue, toolRefusal, usage } from "./errors";
-import { skillDocument } from "./skill";
+import { guideOf, guideText, skillDocument } from "./skill";
 import { CredentialStore } from "./store";
 import { resolveTarget, type Target } from "./target";
 import { PAY, type ToolUse, UPLOAD } from "./uses";
@@ -57,7 +57,8 @@ Commands:
   list                               List the platform's tools.
   search <text>                      Find tools by name or description.
   get <tool>                         Show a tool's input and output schema.
-  help --skill                       Print a SKILL.md for agents from the live tool list.
+  guide                              The platform's ordering guide and every tool.
+  help --skill                       Print the agent skill with the guide, as one SKILL.md.
   <tool> [--flags] [--input <json>]  Call a tool. <tool> --help lists its flags.
 
 Global flags:
@@ -198,7 +199,9 @@ class Runner {
 
 	async run(command: string | undefined, args: string[]): Promise<void> {
 		if (command === "help" && args[0] === "--skill") {
-			return this.withConnection(async (connection) => this.io.stdout(terminalText(skillDocument(await connection.tools({ fresh: true })))));
+			return this.withConnection(async (connection) =>
+				this.io.stdout(terminalText(skillDocument(guideOf(connection.instructions, await connection.tools({ fresh: true })))))
+			);
 		}
 		if (command === undefined || command === "help") {
 			this.io.stdout(HELP);
@@ -225,6 +228,11 @@ class Runner {
 				await this.store.forget(this.target.key);
 				this.print({ signed_out: true }, "Signed out.");
 				return;
+			case "guide":
+				return this.withConnection(async (connection) => {
+					const guide = guideOf(connection.instructions, await connection.tools());
+					this.print(guide, terminalText(guideText(guide)));
+				});
 			case "list":
 				return this.list(undefined);
 			case "search":

@@ -35,8 +35,8 @@ same command again to upgrade. Options: [Install](docs/contract.md#install).
 # Sign in once, in the browser
 circuitninja +login
 
-# Every tool the platform offers, and one tool's flags
-circuitninja list
+# The ordering steps and every tool, then one tool's flags
+circuitninja guide
 circuitninja get_price_quote --help
 
 # Upload a Gerber archive straight from disk, then get the payment page
@@ -59,12 +59,12 @@ The CLI is made to be called by an agent as well as typed by a person.
 - **Files stay out of context.** `+upload` reads the archive from disk; the
   agent never handles its bytes.
 - **`--dry-run`** checks a call against the tool's schema without sending it.
-- **A skill from the live tools.** `circuitninja help --skill` prints a
-  `SKILL.md` with every tool, its flags and the exit codes.
+- **An agent skill.** [`skills/circuitninja`](skills/circuitninja/SKILL.md)
+  teaches an agent the CLI; `circuitninja guide` gives it the platform's
+  ordering steps and tools, live, so the skill never goes stale.
 
 ```sh
-mkdir -p ~/.claude/skills/circuitninja
-circuitninja help --skill > ~/.claude/skills/circuitninja/SKILL.md
+gh skill install CircuitNinjaPCB/circuitninja-cli circuitninja --scope user
 ```
 
 For CI and sandboxes, set `CIRCUITNINJA_TOKEN` instead of signing in.

@@ -138,6 +138,11 @@ export class Connection {
 		return new Connection(client, options);
 	}
 
+	/** The guide the server sent at initialize, if any. */
+	get instructions(): string | undefined {
+		return this.client.getInstructions();
+	}
+
 	/** Whether the tool list came from the server in this process, not from the cache. */
 	get toolsAreLive(): boolean {
 		return this.listedLive;

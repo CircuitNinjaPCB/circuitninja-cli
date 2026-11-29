@@ -18,6 +18,9 @@ export type JsonSchema = {
 	oneOf?: JsonSchema[];
 	default?: unknown;
 	additionalProperties?: boolean | JsonSchema;
+	minimum?: number;
+	maximum?: number;
+	multipleOf?: number;
 };
 
 export type InputSources = {
@@ -230,15 +233,54 @@ export function checkArguments(schema: JsonSchema, args: Record<string, unknown>
 	throw usage(`Input does not fit the tool: ${[...new Set(problems)].join("; ")}.`);
 }
 
-/** One line per flag, for a tool's --help. */
-export function describeFlags(schema: JsonSchema): string[] {
+/** The branch of a schema that carries the value, past a nullable union. */
+function valueBranch(schema: JsonSchema): JsonSchema {
+	const branches = schema.anyOf ?? schema.oneOf;
+	return branches?.find((branch) => effectiveType(branch) !== "null") ?? schema;
+}
+
+/** The object a field holds, itself or as each item of an array, when it names its fields. */
+function objectFields(schema: JsonSchema): { shape: string; object: JsonSchema } | undefined {
+	const value = valueBranch(schema);
+	if (effectiveType(value) === "object" && value.properties) return { shape: "object", object: value };
+	const items = value.items && valueBranch(value.items);
+	if (effectiveType(value) === "array" && items && effectiveType(items) === "object" && items.properties) {
+		return { shape: "array of objects", object: items };
+	}
+	return undefined;
+}
+
+/** A number's bounds as `24..240, step 24`, or nothing when it has none. */
+function numberBounds(schema: JsonSchema): string {
+	const value = valueBranch(schema);
+	// An integer schema may state the safe-integer range, which bounds nothing.
+	const minimum = value.minimum !== undefined && value.minimum > Number.MIN_SAFE_INTEGER ? value.minimum : undefined;
+	const maximum = value.maximum !== undefined && value.maximum < Number.MAX_SAFE_INTEGER ? value.maximum : undefined;
+	const range = minimum !== undefined || maximum !== undefined ? ` ${minimum ?? ""}..${maximum ?? ""}` : "";
+	const step = value.multipleOf !== undefined ? `${range ? "," : ""} step ${value.multipleOf}` : "";
+	return `${range}${step}`;
+}
+
+function fieldLines(schema: JsonSchema, describe: (field: string) => string, indent: string): string[] {
 	const required = new Set(schema.required ?? []);
 	return Object.entries(schema.properties ?? {}).map(([field, property]) => {
-		const type = effectiveType(property) ?? "value";
 		const allowed = allowedValues(property);
-		const shape = allowed ? allowed.map(String).join("|") : type;
+		const shape =
+			objectFields(property)?.shape ?? (allowed ? allowed.map(String).join("|") : `${effectiveType(property) ?? "value"}${numberBounds(property)}`);
 		const mark = required.has(field) ? " (required)" : "";
 		const about = property.description ? `  ${property.description}` : "";
-		return `  --${flagName(field)} <${shape}>${mark}${about}`;
+		return `${indent}${describe(field)} <${shape}>${mark}${about}`;
+	});
+}
+
+/**
+ * One line per flag, for a tool's --help; a flag that takes an object, or an
+ * array of objects, is followed by one line per field of that object.
+ */
+export function describeFlags(schema: JsonSchema): string[] {
+	const lines = fieldLines(schema, (field) => `--${flagName(field)}`, "  ");
+	return Object.values(schema.properties ?? {}).flatMap((property, index) => {
+		const nested = objectFields(property);
+		return [lines[index] ?? "", ...(nested ? fieldLines(nested.object, (field) => field, "      ") : [])];
 	});
 }
