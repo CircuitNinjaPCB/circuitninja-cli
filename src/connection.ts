@@ -7,8 +7,10 @@ import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import packageJson from "../package.json";
-import { CliOAuthProvider } from "./auth";
-import { CliError, ErrorKind, notSignedIn } from "./errors";
+import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+
+import { CliOAuthProvider, printable, refreshIfDue } from "./auth";
+import { CliError, ErrorKind, notSignedIn, usage } from "./errors";
 import { cacheDir, type CredentialStore, readCache, writeCache } from "./store";
 import type { Target } from "./target";
 
@@ -29,16 +31,25 @@ export type ConnectOptions = {
 };
 
 /** Network and HTTP failures, worded for the caller. */
-export function connectionFailure(error: unknown): CliError {
+export function connectionFailure(error: unknown, endpoint?: URL): CliError {
 	if (error instanceof CliError) return error;
 	if (error instanceof UnauthorizedError) return notSignedIn();
+	if (error instanceof OAuthError) {
+		return notSignedIn(`Sign-in failed: ${printable(error.message)}. Run \`circuitninja +login\`.`);
+	}
 	if (error instanceof StreamableHTTPError) {
 		if (error.code === 401) return notSignedIn();
 		if (error.code === 403) {
 			return new CliError(ErrorKind.AUTH, "FORBIDDEN", "This sign-in may not order. Run `circuitninja +login` again.");
 		}
+		if (error.code === 404) {
+			return usage(`No MCP endpoint at ${endpoint?.href ?? "this address"}. Check --env or CIRCUITNINJA_URL.`);
+		}
 		if (error.code !== undefined && error.code >= 500) {
 			return new CliError(ErrorKind.UNAVAILABLE, "SERVER_ERROR", `The platform answered ${error.code}. Try again.`, true);
+		}
+		if (error.code !== undefined) {
+			return new CliError(ErrorKind.UNAVAILABLE, "HTTP_ERROR", `The platform answered ${error.code}.`);
 		}
 	}
 	const message = error instanceof Error ? error.message : String(error);
@@ -53,7 +64,12 @@ export class Connection {
 
 	static async open(options: ConnectOptions): Promise<Connection> {
 		const token = options.environ.CIRCUITNINJA_TOKEN;
-		if (!token && !(await options.store.get(options.target.key)).tokens) throw notSignedIn();
+		if (!token) {
+			if (!(await options.store.get(options.target.key)).tokens) throw notSignedIn();
+			await refreshIfDue(options.store, options.target, (options.now ?? Date.now)()).catch((error) => {
+				throw connectionFailure(error, options.target.mcpUrl);
+			});
+		}
 
 		const transport = new StreamableHTTPClientTransport(options.target.mcpUrl, token
 			? { requestInit: { headers: { Authorization: `Bearer ${token}` } } }
@@ -62,7 +78,7 @@ export class Connection {
 		try {
 			await client.connect(transport);
 		} catch (error) {
-			throw connectionFailure(error);
+			throw connectionFailure(error, options.target.mcpUrl);
 		}
 		return new Connection(client, options);
 	}

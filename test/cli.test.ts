@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,11 +29,14 @@ afterEach(async () => {
 
 type Run = { code: number; stdout: string; stderr: string };
 
-async function run(argv: string[], options: { token?: string | null; tty?: boolean; stdin?: string } = {}): Promise<Run> {
+async function run(
+	argv: string[],
+	options: { token?: string | null; tty?: boolean; stdin?: string; url?: string; browser?: boolean } = {}
+): Promise<Run> {
 	const out: string[] = [];
 	const err: string[] = [];
 	const environ: Record<string, string | undefined> = {
-		CIRCUITNINJA_URL: platform.url,
+		CIRCUITNINJA_URL: options.url ?? platform.url,
 		XDG_CONFIG_HOME: join(home, "config"),
 		XDG_CACHE_HOME: join(home, "cache"),
 	};
@@ -43,7 +48,7 @@ async function run(argv: string[], options: { token?: string | null; tty?: boole
 		stderr: (text) => err.push(text),
 		readStdin: async () => options.stdin ?? "",
 		isTty: options.tty ?? false,
-		openBrowser: async () => false,
+		openBrowser: async () => options.browser ?? false,
 	});
 	return { code, stdout: out.join("\n"), stderr: err.join("\n") };
 }
@@ -210,4 +215,116 @@ describe("credential store", () => {
 		expect(mode).toBe(0o600);
 		expect(JSON.parse(await readFile(store.path, "utf8")).dev.tokens.access_token).toBe("secret");
 	});
+});
+
+const storeFor = () => new CredentialStore({ XDG_CONFIG_HOME: join(home, "config") });
+const platformKey = () => new URL(platform.url).host;
+
+async function storeSignIn(refreshToken: string, expiresAt?: number): Promise<void> {
+	await storeFor().update(platformKey(), () => ({
+		client: { client_id: "test-client" },
+		tokens: { access_token: "stale", token_type: "Bearer", refresh_token: refreshToken },
+		...(expiresAt === undefined ? {} : { expiresAt }),
+	}));
+}
+
+describe("a stored sign-in", () => {
+	beforeEach(() => {
+		platform.refreshes.length = 0;
+	});
+
+	test("past its expiry is refreshed before the call, and the new tokens are kept", async () => {
+		const refresh = platform.issueRefreshToken();
+		await storeSignIn(refresh, 0);
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(platform.refreshes).toEqual([refresh]);
+		const stored = await storeFor().get(platformKey());
+		expect(stored.tokens?.refresh_token).not.toBe(refresh);
+		expect(stored.expiresAt).toBeGreaterThan(Date.now());
+	});
+
+	test("refused with 401 although not known to be expired is refreshed too", async () => {
+		const refresh = platform.issueRefreshToken();
+		await storeSignIn(refresh);
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(platform.refreshes).toEqual([refresh]);
+	});
+
+	test("is refreshed once when two commands start together", async () => {
+		const refresh = platform.issueRefreshToken();
+		await storeSignIn(refresh, 0);
+		const [first, second] = await Promise.all([run(["list"], { token: null }), run(["list"], { token: null })]);
+		expect([first?.code, second?.code]).toEqual([ExitCode.OK, ExitCode.OK]);
+		expect(platform.refreshes).toEqual([refresh]);
+	});
+
+	test("whose refresh the server refuses asks to sign in again, exit 3", async () => {
+		await storeSignIn("refresh-never-issued", 0);
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.AUTH);
+		expect(JSON.parse(result.stderr).message).toContain("+login");
+	});
+
+	test("in a damaged credentials file asks to sign in again without echoing the file", async () => {
+		await mkdir(join(home, "config", "circuitninja"), { recursive: true });
+		await writeFile(join(home, "config", "circuitninja", "credentials.json"), '{"x":{"tokens":{"access_token":eySECRET}}');
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.AUTH);
+		expect(result.stderr).not.toContain("SECRET");
+	});
+});
+
+describe("more usage errors, exit 2", () => {
+	test("a missing @file", async () => {
+		const result = await run(["get_price_quote", "--quantity", "1", "--thickness", `@${join(home, "nope.txt")}`]);
+		expect(result.code).toBe(ExitCode.USAGE);
+		expect(JSON.parse(result.stderr).message).toContain("nope.txt");
+	});
+
+	test("an enum item of a nullable array is checked", async () => {
+		const bad = await run(["get_price_quote", "--quantity", "1", "--kinds", "zzz"]);
+		expect(bad.code).toBe(ExitCode.USAGE);
+		const good = await run(["get_price_quote", "--quantity", "1", "--kinds", "smd"]);
+		expect(good.code).toBe(ExitCode.OK);
+		expect(platform.calls[0]?.arguments).toEqual({ quantity: 1, kinds: ["smd"] });
+	});
+
+	test("Infinity is not a number", async () => {
+		const result = await run(["get_price_quote", "--quantity", "Infinity"]);
+		expect(result.code).toBe(ExitCode.USAGE);
+	});
+
+	test.each([
+		[{ quantity: 1, colour: "red" }, "colour"],
+		[{ quantity: "many" }, "quantity"],
+	])("--input %p is checked against the schema", async (input, field) => {
+		const result = await run(["get_price_quote", "--input", JSON.stringify(input)]);
+		expect(result.code).toBe(ExitCode.USAGE);
+		expect(JSON.parse(result.stderr).message).toContain(field);
+		expect(platform.calls).toEqual([]);
+	});
+
+	test("an unknown environment, even one named like an object key", async () => {
+		const result = await run(["list", "--env", "toString"], { url: "" });
+		expect(result.code).toBe(ExitCode.USAGE);
+	});
+
+	test("a platform address with no MCP endpoint", async () => {
+		const empty = createServer((_request, response) => response.writeHead(404).end());
+		await new Promise<void>((ok) => empty.listen(0, "127.0.0.1", ok));
+		const result = await run(["list"], { url: `http://127.0.0.1:${(empty.address() as AddressInfo).port}` });
+		empty.close();
+		expect(result.code).toBe(ExitCode.USAGE);
+		expect(JSON.parse(result.stderr).retryable).toBe(false);
+	});
+});
+
+test("+login with no browser on this machine stops at once and names the ways in, exit 3", async () => {
+	const result = await run(["+login"], { token: null, browser: false });
+	expect(result.code).toBe(ExitCode.AUTH);
+	const error = JSON.parse(result.stderr);
+	expect(error.code).toBe("NO_BROWSER");
+	expect(error.message).toContain("--no-browser");
 });

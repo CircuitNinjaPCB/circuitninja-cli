@@ -16,6 +16,10 @@ export type Platform = {
 	url: string;
 	calls: { name: string; arguments: unknown }[];
 	listCount: () => number;
+	/** Refresh tokens presented to the token endpoint, in order. */
+	refreshes: string[];
+	/** Issues a refresh token the token endpoint accepts once. */
+	issueRefreshToken: () => string;
 	close: () => Promise<void>;
 };
 
@@ -33,6 +37,7 @@ function buildServer(calls: Platform["calls"], version: string): McpServer {
 				organization_id: z.string().optional(),
 				express: z.boolean().optional(),
 				tags: z.array(z.string()).optional(),
+				kinds: z.array(z.enum(["smd", "tht"])).nullish(),
 			},
 			outputSchema: { total: z.number(), currency: z.string() },
 		},
@@ -67,12 +72,80 @@ async function body(request: IncomingMessage): Promise<unknown> {
 	return text ? JSON.parse(text) : undefined;
 }
 
+async function form(request: IncomingMessage): Promise<URLSearchParams> {
+	const chunks: Buffer[] = [];
+	for await (const chunk of request) chunks.push(chunk as Buffer);
+	return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+const json = (response: import("node:http").ServerResponse, status: number, value: unknown) =>
+	response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+
 export async function startPlatform(options: { version?: string } = {}): Promise<Platform> {
 	const calls: Platform["calls"] = [];
+	const refreshes: string[] = [];
+	/** Refresh tokens not yet used; each works once, as the platform rotates them. */
+	const liveRefreshTokens = new Set<string>();
+	const accessTokens = new Set([TOKEN]);
+	let issued = 0;
 	let lists = 0;
+	let origin = "";
+	const issueRefreshToken = () => {
+		const token = `refresh-${++issued}`;
+		liveRefreshTokens.add(token);
+		return token;
+	};
+
 	const http: Server = createServer(async (request, response) => {
-		if (request.headers.authorization !== `Bearer ${TOKEN}`) {
-			response.writeHead(401, { "WWW-Authenticate": 'Bearer error="invalid_token"' }).end();
+		const path = new URL(request.url ?? "/", "http://x").pathname;
+		if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") {
+			return json(response, 200, { resource: `${origin}/mcp`, authorization_servers: [origin] });
+		}
+		if (path === "/.well-known/oauth-authorization-server") {
+			return json(response, 200, {
+				issuer: origin,
+				authorization_endpoint: `${origin}/authorize`,
+				token_endpoint: `${origin}/token`,
+				registration_endpoint: `${origin}/register`,
+				response_types_supported: ["code"],
+				code_challenge_methods_supported: ["S256"],
+				token_endpoint_auth_methods_supported: ["none"],
+			});
+		}
+		if (path === "/register") {
+			const metadata = (await body(request)) as Record<string, unknown>;
+			return json(response, 201, { ...metadata, client_id: "test-client" });
+		}
+		if (path === "/token") {
+			const params = await form(request);
+			const presented = params.get("refresh_token") ?? "";
+			refreshes.push(presented);
+			// Slow enough that two processes refreshing at once overlap.
+			await new Promise((ok) => setTimeout(ok, 50));
+			if (params.get("grant_type") !== "refresh_token" || !liveRefreshTokens.delete(presented)) {
+				return json(response, 400, { error: "invalid_grant" });
+			}
+			const access = `access-${issued + 1}`;
+			accessTokens.add(access);
+			return json(response, 200, {
+				access_token: access,
+				token_type: "Bearer",
+				expires_in: 3600,
+				refresh_token: issueRefreshToken(),
+				scope: "ordering offline_access",
+			});
+		}
+		if (path !== "/mcp") {
+			response.writeHead(404).end();
+			return;
+		}
+		const presented = request.headers.authorization?.replace(/^Bearer /, "") ?? "";
+		if (!accessTokens.has(presented)) {
+			response
+				.writeHead(401, {
+					"WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+				})
+				.end();
 			return;
 		}
 		const parsed = await body(request);
@@ -88,10 +161,13 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 	});
 	await new Promise<void>((ok) => http.listen(0, "127.0.0.1", ok));
 	const { port } = http.address() as AddressInfo;
+	origin = `http://127.0.0.1:${port}`;
 	return {
-		url: `http://127.0.0.1:${port}`,
+		url: origin,
 		calls,
 		listCount: () => lists,
+		refreshes,
+		issueRefreshToken,
 		close: () => new Promise((ok) => http.close(() => ok())),
 	};
 }

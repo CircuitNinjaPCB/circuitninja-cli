@@ -224,12 +224,19 @@ class Runner {
 			);
 		}
 		await login(this.store, this.target, async (url) => {
-			const opened = !this.globals.noBrowser && (await this.io.openBrowser(url.href));
-			this.io.stderr(
-				opened
-					? `Opened the browser to sign in. If it did not open, visit:\n${url.href}`
-					: `Open this link to sign in:\n${url.href}`
-			);
+			if (this.globals.noBrowser) {
+				this.io.stderr(`Open this link on this machine to sign in:\n${url.href}`);
+				return;
+			}
+			if (!(await this.io.openBrowser(url.href))) {
+				throw new CliError(
+					ErrorKind.AUTH,
+					"NO_BROWSER",
+					"No browser on this machine, and the platform does not serve sign-in with a device code yet. " +
+						"Run `circuitninja +login --no-browser` and open the link where 127.0.0.1 is this machine, or set CIRCUITNINJA_TOKEN."
+				);
+			}
+			this.io.stderr(`Opened the browser to sign in. If it did not open, visit:\n${url.href}`);
 		});
 		this.print({ signed_in: true, environment: this.target.key }, `Signed in to ${this.target.mcpUrl.origin}.`);
 	}
@@ -270,7 +277,8 @@ export function openBrowser(url: string, environ: Record<string, string | undefi
 		platform === "darwin"
 			? ["open", [url]]
 			: platform === "win32"
-				? ["cmd", ["/c", "start", "", url]]
+				? // Not `cmd /c start`: cmd treats the URL's & as a command separator.
+					["rundll32", ["url.dll,FileProtocolHandler", url]]
 				: ["xdg-open", [url]];
 	return new Promise((resolve) => {
 		try {

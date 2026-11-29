@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { startLoopbackReceiver } from "../src/auth";
+import { CredentialStore } from "../src/store";
+import { resolveTarget } from "../src/target";
+import { startPlatform } from "./platform";
+
+import { login, startLoopbackReceiver } from "../src/auth";
 
 test("the loopback receiver resolves with the code of a matching redirect", async () => {
 	const receiver = await startLoopbackReceiver("state-1");
@@ -22,14 +29,6 @@ test("a repeated redirect still gets the signed-in page while the sign-in finish
 	receiver.close();
 });
 
-test("a redirect with another state is refused", async () => {
-	const receiver = await startLoopbackReceiver("state-1");
-	const refusal = receiver.code.catch((error: Error) => error.message);
-	await fetch(`${receiver.redirectUrl}?code=abc&state=other`);
-	expect(await refusal).toContain("did not match this sign-in");
-	receiver.close();
-});
-
 test("an error redirect names the reason", async () => {
 	const receiver = await startLoopbackReceiver("state-1");
 	const refusal = receiver.code.catch((error: Error) => error.message);
@@ -43,4 +42,40 @@ test("an unfinished sign-in times out", async () => {
 	const refusal = receiver.code.catch((error: Error) => error.message);
 	expect(await refusal).toContain("timed out");
 	receiver.close();
+});
+
+test("a redirect with another state is ignored and the sign-in goes on", async () => {
+	const receiver = await startLoopbackReceiver("state-1");
+	const forged = await fetch(`${receiver.redirectUrl}?error=access_denied&state=other`);
+	expect(forged.status).toBe(400);
+	await fetch(`${receiver.redirectUrl}?code=abc&state=state-1`);
+	expect(await receiver.code).toBe("abc");
+	receiver.close();
+});
+
+test("control characters in an error description never reach the terminal", async () => {
+	const receiver = await startLoopbackReceiver("state-1");
+	const refusal = receiver.code.catch((error: Error) => error.message);
+	await fetch(`${receiver.redirectUrl}?error=x&error_description=${encodeURIComponent("bad\u001b[31m red")}&state=state-1`);
+	const message = await refusal;
+	expect(message).toContain("bad");
+	expect(message).not.toContain("\u001b");
+	receiver.close();
+});
+
+test("a +login that does not finish keeps the previous sign-in", async () => {
+	const platform = await startPlatform();
+	const home = await mkdtemp(join(tmpdir(), "circuitninja-auth-"));
+	try {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: home });
+		const target = resolveTarget(undefined, { CIRCUITNINJA_URL: platform.url });
+		const previous = { access_token: "kept", token_type: "Bearer", refresh_token: "r" };
+		await store.update(target.key, () => ({ client: { client_id: "test-client" }, tokens: previous }));
+		const failure = await login(store, target, () => {}, 30).catch((error: Error) => error.message);
+		expect(failure).toContain("timed out");
+		expect((await store.get(target.key)).tokens).toEqual(previous);
+	} finally {
+		await platform.close();
+		await rm(home, { recursive: true, force: true });
+	}
 });

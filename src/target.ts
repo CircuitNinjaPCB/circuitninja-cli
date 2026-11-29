@@ -34,9 +34,8 @@ export function resolveTarget(env: string | undefined, environ: Record<string, s
 		return { key: origin.host, mcpUrl: new URL(MCP_PATH, origin) };
 	}
 	const name = (env ?? Environment.PROD) as EnvironmentValue;
-	const origin = ORIGINS[name];
-	if (!origin) {
+	if (!Object.hasOwn(ORIGINS, name)) {
 		throw usage(`Unknown environment "${env}". Use one of: ${Object.keys(ORIGINS).join(", ")}.`);
 	}
-	return { key: name, mcpUrl: new URL(MCP_PATH, origin) };
+	return { key: name, mcpUrl: new URL(MCP_PATH, ORIGINS[name]) };
 }

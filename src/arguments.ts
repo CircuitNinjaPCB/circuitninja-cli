@@ -2,6 +2,8 @@
  * Turns command-line flags into a tool's arguments, driven by the tool's input
  * JSON Schema. See docs/contract.md "Arguments".
  */
+import { Ajv, type ErrorObject } from "ajv";
+
 import { usage } from "./errors";
 
 export type JsonSchema = {
@@ -15,6 +17,7 @@ export type JsonSchema = {
 	anyOf?: JsonSchema[];
 	oneOf?: JsonSchema[];
 	default?: unknown;
+	additionalProperties?: boolean | JsonSchema;
 };
 
 export type InputSources = {
@@ -48,11 +51,24 @@ function allowedValues(schema: JsonSchema): unknown[] | undefined {
 	return values?.length ? values : undefined;
 }
 
+/** The item schema of an array field, nullable or not. */
+function arrayItems(schema: JsonSchema): JsonSchema {
+	if (schema.items) return schema.items;
+	const branch = (schema.anyOf ?? schema.oneOf)?.find((candidate) => effectiveType(candidate) === "array");
+	return branch ? arrayItems(branch) : {};
+}
+
 /** `@path` reads a file; `@@text` is the literal `@text`. */
 async function expandAt(raw: string, sources: InputSources): Promise<string> {
 	if (raw.startsWith("@@")) return raw.slice(1);
-	if (raw.startsWith("@") && raw.length > 1) return sources.readFile(raw.slice(1));
-	return raw;
+	if (!raw.startsWith("@") || raw.length === 1) return raw;
+	const path = raw.slice(1);
+	try {
+		return await sources.readFile(path);
+	} catch (error) {
+		const reason = (error as NodeJS.ErrnoException).code === "ENOENT" ? "no such file" : "cannot read it";
+		throw usage(`${raw}: ${reason} (${path}). Write @@ for a value that starts with @.`);
+	}
 }
 
 function parseJson(raw: string, what: string): unknown {
@@ -71,7 +87,7 @@ async function coerce(field: string, schema: JsonSchema, raw: string, sources: I
 		case "number":
 		case "integer": {
 			const number = Number(raw);
-			if (raw.trim() === "" || Number.isNaN(number)) throw usage(`${flag} takes a number, got "${raw}".`);
+			if (raw.trim() === "" || !Number.isFinite(number)) throw usage(`${flag} takes a number, got "${raw}".`);
 			if (type === "integer" && !Number.isInteger(number)) throw usage(`${flag} takes a whole number, got "${raw}".`);
 			value = number;
 			break;
@@ -86,7 +102,7 @@ async function coerce(field: string, schema: JsonSchema, raw: string, sources: I
 		case "array": {
 			const expanded = await expandAt(raw, sources);
 			if (expanded.trimStart().startsWith("[")) return parseJson(expanded, flag);
-			return [await coerce(field, schema.items ?? {}, raw, sources)];
+			return [await coerce(field, arrayItems(schema), raw, sources)];
 		}
 		default:
 			value = await expandAt(raw, sources);
@@ -179,11 +195,37 @@ export async function toolArguments(
 	}
 
 	const args = { ...base, ...given };
+	if (schema.additionalProperties !== true) {
+		const unknown = Object.keys(args).filter((field) => !Object.hasOwn(properties, field));
+		if (unknown.length) throw usage(`Unknown field ${unknown.map((field) => `"${field}"`).join(", ")} in --input.`);
+	}
 	const missing = (schema.required ?? []).filter((field) => args[field] === undefined);
 	if (missing.length) {
 		throw usage(`Missing ${missing.map((field) => `--${flagName(field)}`).join(", ")}.`);
 	}
+	checkArguments(schema, args);
 	return args;
+}
+
+const ajv = new Ajv({ allErrors: true, strict: false });
+
+const fieldOf = (error: ErrorObject) => {
+	const field = error.instancePath.split("/").filter(Boolean)[0];
+	return field ? `--${flagName(field)}` : "input";
+};
+
+/** Checks the final arguments against the tool's schema, so a bad value fails before the request. */
+function checkArguments(schema: JsonSchema, args: Record<string, unknown>): void {
+	const { $schema: _dialect, ...plain } = schema as JsonSchema & { $schema?: string };
+	let validate: ReturnType<typeof ajv.compile>;
+	try {
+		validate = ajv.compile(plain);
+	} catch {
+		return; // A schema Ajv cannot read is left to the server to judge.
+	}
+	if (validate(args)) return;
+	const problems = (validate.errors ?? []).map((error) => `${fieldOf(error)}${error.instancePath.split("/").slice(2).map((part) => `[${part}]`).join("")} ${error.message}`);
+	throw usage(`Input does not fit the tool: ${[...new Set(problems)].join("; ")}.`);
 }
 
 /** One line per flag, for a tool's --help. */
