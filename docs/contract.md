@@ -23,10 +23,9 @@ web-services). The CLI adds no rule and no bypass.
 
 ## Names
 
-- npm package: `@circuitninja/cli`.
-- Command: `circuitninja`. The package also installs `cn-cli` as an alias
-  for the same entry point.
-- `npx -y @circuitninja/cli <args>` runs the CLI without an install step.
+- Command: `circuitninja`. The install also places `cn-cli`, an alias for
+  the same binary.
+- npm package, later: `@circuitninja/cli`. It is not published yet.
 
 ## Commands
 
@@ -51,7 +50,7 @@ Discovery commands:
 | `list` | One line per tool: name and title. |
 | `search <text>` | Tools whose name, title or description match. |
 | `get <tool>` | The tool's full input and output schema. |
-| `help --skill` | Prints a SKILL.md for agents, built from the live tool list. |
+| `help --skill` | Prints a SKILL.md for agents, built from the live tool list: how to call the CLI, the exit codes, and every tool with its title, description and flags. |
 
 ## Arguments
 
@@ -82,7 +81,8 @@ Discovery commands:
   code (`NOT_FOUND`, `BAD_REQUEST`, …) or the CLI's own (`USAGE`,
   `NOT_SIGNED_IN`, …).
 - On a terminal without `--json`: lists as aligned rows, errors as one
-  `error: <message>` line.
+  `error: <message>` line. Control characters in text from the server are
+  dropped there, so an answer cannot drive the terminal.
 - The CLI never prompts. A missing input is an error that names the flag to
   pass.
 - The answer is printed as the server sent it. The CLI does not judge it
@@ -95,8 +95,9 @@ Discovery commands:
   a timeout, an `INTERNAL_SERVER_ERROR` refusal, or an error in the MCP
   protocol itself. The tool may have acted, and calling it again could act
   twice, so the message says to check the state with a reading tool first.
-  Only a call whose request never left, such as a refused connection, is
-  `retryable`. Connecting and listing the tools change nothing and stay
+  Only a call whose request never reached a tool is `retryable`: a refused
+  connection, or a request the server answered `401` to whose refresh then
+  failed. Connecting and listing the tools change nothing and stay
   `retryable` on a network or server failure.
 - An MCP protocol error that names invalid parameters exits `2`; another
   exits `4`.
@@ -165,9 +166,18 @@ token already refreshed by another uses the new one.
   dropped, and the command exits `3` asking for `+login`.
 - The refresh cannot reach the server or the server fails: exit `4`,
   retryable, and the stored sign-in stays.
+- A refresh gives up after 20 seconds in all, so it ends before its lock
+  counts as abandoned.
 - A lock whose owner is gone, or older than 30 seconds, is taken over. A
   command waits at most 15 seconds for a held lock, then exits `4`,
-  retryable.
+  retryable. Commands in one process wait for each other the same way.
+- A `CIRCUITNINJA_TOKEN` the server answers `401` to exits `3` and says the
+  variable's token was refused; it is never refreshed.
+- A credentials file that is not valid JSON exits `3`. `+login` and `+logout`
+  move it aside to `credentials.json.damaged` and go on, so `+login` repairs
+  it.
+- A credentials file the CLI cannot read or write exits `3`, names the file
+  and the system's error code, and is not `retryable`.
 - A `+login` whose client the server refuses forgets that client, so the next
   `+login` registers again.
 
@@ -195,7 +205,8 @@ token already refreshed by another uses the new one.
 
 - Calls `get_amount_due` and prints its answer. When the answer names a
   `payment_page_url`, the CLI prints it and opens it in the browser, unless
-  `--no-browser` is given or there is no browser.
+  `--no-browser` is given or there is no browser. Only an `https` address is
+  opened; another is printed and not opened.
 - When there is no `payment_page_url`, nothing is owed: it still prints the
   answer, then exits `1` with code `NOTHING_TO_PAY` and the invoice's status,
   or says the order has no invoice yet when `invoice` is null.
@@ -207,7 +218,9 @@ token already refreshed by another uses the new one.
 
 - The tool list is cached per environment in
   `$XDG_CACHE_HOME/circuitninja/` for 24 hours, and fetched again earlier when
-  the server reports another version at connect.
+  the server reports another version at connect. A tool name, flag or field
+  the cached list does not know is looked up once more in a fresh list
+  before the command fails, so a tool deployed since appears at once.
 - Hand-written commands are typed from a committed snapshot of the tools they
   use (`schema/tools.json`, the tools' entries from `tools/list`). Each
   command names the input fields it sends and the output fields it reads.
@@ -284,8 +297,8 @@ version:
 - `install.sh`, so the install command and the binaries come from the same
   release.
 
-Also available:
+Later:
 
 - npm, for systems with Node.js 20 or later: `npx -y @circuitninja/cli` or
   `npm i -g @circuitninja/cli`.
-- Windows: an install script for PowerShell comes later.
+- Windows: an install script for PowerShell.
