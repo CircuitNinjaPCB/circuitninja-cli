@@ -1,0 +1,91 @@
+# Tests every pull request; on a tag v<version>, publishes the release the
+# install command reads. See docs/contract.md "Install".
+name: Release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUN_VERSION: 1.4.5
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: The tag names package.json's version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(jq -r .version package.json)"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, package.json $version" >&2; exit 1; }
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun scripts/release.ts --out dist/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/release
+          if-no-files-found: error
+
+  # Installs from the built release with its own install.sh, as a user would,
+  # on each platform the release serves, and checks the platform's binary
+  # is the one installed.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, platform: linux-x64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { runner: macos-latest, platform: darwin-arm64 }
+          - { runner: macos-15-intel, platform: darwin-x64 }
+          - { runner: ubuntu-latest, platform: linux-x64-musl, alpine: true }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, alpine: true }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release/latest/download
+      - name: Install with curl | sh and run
+        if: ${{ !matrix.alpine }}
+        run: sh scripts/smoke-install.sh release ${{ matrix.platform }}
+      # JavaScript actions do not run inside an Alpine container on arm64, so
+      # the container is started here instead of as the job's container.
+      - name: Install with curl | sh and run, in Alpine
+        if: ${{ matrix.alpine }}
+        run: >
+          docker run --rm --network host -v "$PWD:/work" -w /work alpine:3
+          sh -c 'apk add -q curl python3 libstdc++ libgcc && sh scripts/smoke-install.sh release ${{ matrix.platform }}'
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
