@@ -135,11 +135,24 @@ The CLI looks for a token in this order and uses the first it finds:
 A token is never accepted as a command-line argument and never printed or
 logged. An error about the credentials file names the file, never its content.
 
-A stored access token that expires within a minute is refreshed before the
-command connects, under a lock file beside the credentials
-(`credentials.json.lock`), so commands started together spend the single-use
-refresh token once. A token the server refuses with `401` is refreshed too.
-When the refresh is refused, the command exits `3` and asks for `+login`.
+Every refresh runs in the CLI under a lock file beside the credentials
+(`credentials.json.lock`, holding the owner's process id), so commands started
+together spend the single-use refresh token once. A command that finds the
+token already refreshed by another uses the new one.
+
+- A stored access token that expires within a minute is refreshed before the
+  command connects.
+- A stored token the server answers `401` to is refreshed, and the request is
+  sent once more.
+- The server refuses the refresh token or the client: the stored tokens are
+  dropped, and the command exits `3` asking for `+login`.
+- The refresh cannot reach the server or the server fails: exit `4`,
+  retryable, and the stored sign-in stays.
+- A lock whose owner is gone, or older than 30 seconds, is taken over. A
+  command waits at most 15 seconds for a held lock, then exits `4`,
+  retryable.
+- A `+login` whose client the server refuses forgets that client, so the next
+  `+login` registers again.
 
 ## Schema Cache And Drift
 
