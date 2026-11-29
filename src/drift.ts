@@ -8,7 +8,18 @@ import { effectiveType, type JsonSchema } from "./arguments";
 import { CliError, ErrorKind } from "./errors";
 import type { ToolUse } from "./uses";
 
-const propertiesOf = (schema: JsonSchema | undefined) => schema?.properties ?? {};
+/** The object branch of a schema: itself, or the branch of an anyOf/oneOf that has properties. */
+function objectOf(schema: JsonSchema | undefined): JsonSchema | undefined {
+	if (!schema || schema.properties) return schema;
+	return (schema.anyOf ?? schema.oneOf)?.find((branch) => branch.properties);
+}
+
+/** The schema of a field, by name or by a dotted path into nested objects. */
+export function fieldSchema(schema: JsonSchema | undefined, path: string): JsonSchema | undefined {
+	let current = schema;
+	for (const segment of path.split(".")) current = objectOf(current)?.properties?.[segment];
+	return current;
+}
 
 /**
  * The changes between the recorded and the live tool that break `use`; empty
@@ -24,8 +35,8 @@ export function breakingChanges(use: ToolUse, recorded: Tool[], live: Tool[]): s
 	const problems: string[] = [];
 	const compare = (fields: readonly string[], before: JsonSchema | undefined, after: JsonSchema | undefined, gone: string, verb: string) => {
 		for (const field of fields) {
-			const was = propertiesOf(before)[field];
-			const is = propertiesOf(after)[field];
+			const was = fieldSchema(before, field);
+			const is = fieldSchema(after, field);
 			if (!was) continue;
 			if (!is) {
 				problems.push(`${name} no longer ${gone} ${field}`);

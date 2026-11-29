@@ -7,7 +7,7 @@ export type ToolUse = {
 	tool: string;
 	/** Input fields the command may send. */
 	sends: readonly string[];
-	/** Output fields the command interprets. */
+	/** Output fields the command interprets; a nested one as a path, `invoice.status`. */
 	reads: readonly string[];
 };
 
@@ -20,7 +20,7 @@ export const UPLOAD = {
 export const PAY = {
 	tool: "get_amount_due",
 	sends: ["order_id"],
-	reads: ["invoice", "payment_page_url"],
+	reads: ["invoice", "invoice.status", "payment_page_url"],
 } as const satisfies ToolUse;
 
 export const TOOL_USES: readonly ToolUse[] = [UPLOAD, PAY];

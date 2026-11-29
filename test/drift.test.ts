@@ -54,3 +54,12 @@ test("a field the command reads that is gone from the output, or retyped, breaks
 	props(retyped.outputSchema ?? {}).payment_page_url = { type: "object" };
 	expect(breakingChanges(PAY, recorded, [retyped])).toEqual(["get_amount_due answers payment_page_url as object, not string"]);
 });
+
+test("a nested field the command reads that is renamed breaks", () => {
+	const live = tool("get_amount_due");
+	const invoice = props(live.outputSchema ?? {}).invoice as { anyOf: { properties?: Record<string, unknown>; required?: string[] }[] };
+	const object = invoice.anyOf.find((branch) => branch.properties) ?? {};
+	object.properties = { state: { type: "string" } };
+	object.required = ["state"];
+	expect(breakingChanges(PAY, recorded, [live])).toEqual(["get_amount_due no longer answers invoice.status"]);
+});

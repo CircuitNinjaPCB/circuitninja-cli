@@ -1,7 +1,7 @@
 /** +upload and +pay against the test platform. See docs/contract.md "Upload And Pay". */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -124,6 +124,51 @@ describe("+upload", () => {
 		});
 	});
 
+	test("checks the live tool list, not a cached one, before it sends", async () => {
+		await withPlatform({ driftedUpload: true }, async (drifted) => {
+			// A day-fresh cache written for this server before it changed.
+			await run(["list"], { on: drifted });
+			const cache = join(home, "cache", "circuitninja");
+			const [file] = await readdir(cache);
+			await run(["list"]);
+			const fresh = (await readdir(cache)).find((name) => name !== file) ?? "";
+			await writeFile(join(cache, file ?? ""), await readFile(join(cache, fresh)));
+			const result = await run(["+upload", board, "--order", "ORD-7"], { on: drifted });
+			expect(result.code).toBe(ExitCode.OUTDATED);
+			expect(drifted.calls).toEqual([]);
+		});
+	});
+
+	test("a failure after the upload was sent is never retryable, and says to check first", async () => {
+		for (const failUpload of ["internal", "drop"] as const) {
+			await withPlatform({ failUpload }, async (failing) => {
+				const result = await run(["+upload", board, "--order", "ORD-7"], { on: failing });
+				expect({ failUpload, code: result.code, retryable: JSON.parse(result.stderr).retryable }).toEqual({
+					failUpload,
+					code: ExitCode.UNAVAILABLE,
+					retryable: false,
+				});
+				expect(result.stderr).toContain("may have acted");
+				expect(failing.calls.length).toBe(1);
+			});
+		}
+	});
+
+	test("--help prints the usage and sends nothing", async () => {
+		const result = await run(["+upload", board, "--order", "ORD-7", "--help"]);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(result.stdout).toContain("+upload <file> --order <order>");
+		expect(platform.calls).toEqual([]);
+	});
+
+	test("an empty file is a usage error", async () => {
+		await writeFile(board, "");
+		const result = await run(["+upload", board, "--order", "ORD-7"]);
+		expect(result.code).toBe(ExitCode.USAGE);
+		expect(result.stderr).toContain("empty");
+		expect(platform.calls).toEqual([]);
+	});
+
 	test("a file larger than the endpoint accepts exits 2 and says so", async () => {
 		await withPlatform({ maxBodyBytes: 2000 }, async (small) => {
 			const result = await run(["+upload", board, "--order", "ORD-7"], { on: small });
@@ -157,9 +202,18 @@ describe("+pay", () => {
 		expect(none.stdout).toContain("https://pay.example.test/invoices/1");
 	});
 
-	test("a settled document is nothing to pay, with its status", async () => {
+	test("--help prints the usage and calls nothing", async () => {
+		const result = await run(["--help", "+pay", "PAY-1"]);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(result.stdout).toContain("+pay <order>");
+		expect(platform.calls).toEqual([]);
+		expect(result.opened).toEqual([]);
+	});
+
+	test("a settled document is nothing to pay, with its status, and the answer is still printed", async () => {
 		const result = await run(["+pay", "PAID-1"]);
 		expect(result.code).toBe(ExitCode.REFUSED);
+		expect(JSON.parse(result.stdout)).toMatchObject({ invoice: { status: "PAID" }, payment_page_url: null });
 		expect(JSON.parse(result.stderr)).toMatchObject({ code: "NOTHING_TO_PAY" });
 		expect(result.stderr).toContain("PAID");
 		expect(result.opened).toEqual([]);

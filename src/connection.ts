@@ -39,10 +39,9 @@ export function connectionFailure(error: unknown, endpoint?: URL): CliError {
 	if (error instanceof OAuthError) {
 		return notSignedIn(`Sign-in failed: ${printable(error.message)}. Run \`circuitninja +login\`.`);
 	}
-	// The request reached the server, which may have acted on it: never retryable.
 	if (error instanceof McpError) {
 		if (error.code === ErrorCode.InvalidParams) return usage(printable(error.message));
-		return new CliError(ErrorKind.UNAVAILABLE, "PROTOCOL_ERROR", printable(error.message));
+		return new CliError(ErrorKind.UNAVAILABLE, "PROTOCOL_ERROR", printable(error.message), true);
 	}
 	if (error instanceof StreamableHTTPError) {
 		if (error.code === 401) return notSignedIn();
@@ -120,11 +119,15 @@ export class Connection {
 		return join(cacheDir(this.options.environ), `tools-${this.options.target.key}.json`);
 	}
 
-	/** The server's tools, from a cache younger than a day that the same server version wrote. */
-	async tools(): Promise<Tool[]> {
+	/**
+	 * The server's tools, from a cache younger than a day that the same server
+	 * version wrote, unless `fresh`: the hand-written commands check their
+	 * tools against the live list (docs/contract.md "Schema Cache And Drift").
+	 */
+	async tools(options: { fresh?: boolean } = {}): Promise<Tool[]> {
 		const now = (this.options.now ?? Date.now)();
 		const serverVersion = this.client.getServerVersion()?.version;
-		const cached = await readCache<ToolListCache>(this.cachePath).catch(() => undefined);
+		const cached = options.fresh ? undefined : await readCache<ToolListCache>(this.cachePath).catch(() => undefined);
 		if (cached && cached.serverVersion === serverVersion && now - cached.fetchedAt < TOOL_LIST_TTL_MS) {
 			return cached.tools;
 		}
@@ -146,4 +149,31 @@ export class Connection {
 	async close(): Promise<void> {
 		await this.client.close().catch(() => {});
 	}
+}
+
+/** Errors that mean the request never left this machine. */
+const NEVER_SENT = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ConnectionRefused|Unable to connect/i;
+
+function neverSent(error: unknown): boolean {
+	for (let current = error, depth = 0; current && depth < 5; depth++) {
+		const { code, message, cause } = current as { code?: unknown; message?: unknown; cause?: unknown };
+		if (NEVER_SENT.test(String(code ?? "")) || NEVER_SENT.test(String(message ?? ""))) return true;
+		current = cause;
+	}
+	return false;
+}
+
+/**
+ * A tool call's failure. Once the request may have reached the server, the
+ * tool may have acted, so the failure is never retryable (docs/contract.md
+ * "Output").
+ */
+export function callFailure(failure: CliError, error?: unknown): CliError {
+	if (!failure.retryable || (error !== undefined && neverSent(error))) return failure;
+	return new CliError(
+		failure.kind,
+		failure.code,
+		`${failure.message} The tool may have acted: check the state with a reading tool before calling it again.`,
+		false
+	);
 }

@@ -11,7 +11,7 @@ import snapshot from "../schema/tools.json";
 import { checkArguments, describeFlags, type InputSources, type JsonSchema, toolArguments } from "./arguments";
 import { assertFits } from "./drift";
 import { login } from "./auth";
-import { CLI_VERSION, Connection, connectionFailure } from "./connection";
+import { CLI_VERSION, callFailure, Connection, connectionFailure } from "./connection";
 import { CliError, ErrorKind, ExitCode, type ExitCodeValue, toolRefusal, usage } from "./errors";
 import { CredentialStore } from "./store";
 import { resolveTarget, type Target } from "./target";
@@ -163,6 +163,11 @@ class Runner {
 			this.print({ version: CLI_VERSION }, CLI_VERSION);
 			return;
 		}
+		const commandUsage = this.globals.help && Object.hasOwn(COMMAND_USAGE, command) ? COMMAND_USAGE[command] : undefined;
+		if (commandUsage) {
+			this.io.stdout(commandUsage);
+			return;
+		}
 		switch (command) {
 			case "+login":
 				return this.login();
@@ -224,15 +229,27 @@ class Runner {
 		});
 	}
 
-	/** Calls a tool; its refusal becomes the matching exit code. */
-	private async invoke(connection: Connection, name: string, args: Record<string, unknown>): Promise<unknown> {
+	/**
+	 * Calls a tool; its refusal becomes the matching exit code. A failure once
+	 * the request may have reached the server is never retryable.
+	 */
+	private async invoke(
+		connection: Connection,
+		name: string,
+		args: Record<string, unknown>,
+		timeoutMs?: number
+	): Promise<unknown> {
 		let result: CallToolResult;
 		try {
-			result = (await connection.client.callTool({ name, arguments: args })) as CallToolResult;
+			result = (await connection.client.callTool(
+				{ name, arguments: args },
+				undefined,
+				timeoutMs === undefined ? undefined : { timeout: timeoutMs }
+			)) as CallToolResult;
 		} catch (error) {
-			throw connectionFailure(error);
+			throw callFailure(connectionFailure(error), error);
 		}
-		if (result.isError) throw toolRefusal(refusalText(result));
+		if (result.isError) throw callFailure(toolRefusal(refusalText(result)));
 		return resultData(result);
 	}
 
@@ -245,15 +262,16 @@ class Runner {
 		connection: Connection,
 		use: ToolUse,
 		args: Record<string, unknown>,
-		shown: Record<string, unknown> = args
+		shown: Record<string, unknown> = args,
+		timeoutMs?: number
 	): Promise<unknown> {
-		const tool = assertFits(use, RECORDED, await connection.tools());
+		const tool = assertFits(use, RECORDED, await connection.tools({ fresh: true }));
 		checkArguments(tool.inputSchema as JsonSchema, args);
 		if (this.globals.dryRun) {
 			this.print({ tool: use.tool, arguments: shown });
 			return undefined;
 		}
-		return this.invoke(connection, use.tool, args);
+		return this.invoke(connection, use.tool, args, timeoutMs);
 	}
 
 	private async upload(argv: string[]): Promise<void> {
@@ -266,6 +284,7 @@ class Runner {
 		} catch (error) {
 			throw usage(`Cannot read ${path}: ${(error as NodeJS.ErrnoException).code ?? String(error)}.`);
 		}
+		if (bytes.length === 0) throw usage(`${path} is empty.`);
 		const args: Record<string, unknown> = {
 			order_uid: values.order,
 			...(values.item === undefined ? {} : { item_id: values.item }),
@@ -275,7 +294,13 @@ class Runner {
 		};
 		await this.withConnection(async (connection) => {
 			// The content is never printed: only its size stands in for it.
-			const answer = await this.callFitting(connection, UPLOAD, args, { ...args, content: `<${bytes.length} bytes>` });
+			const answer = await this.callFitting(
+				connection,
+				UPLOAD,
+				args,
+				{ ...args, content: `<${bytes.length} bytes>` },
+				UPLOAD_TIMEOUT_MS
+			);
 			if (answer !== undefined) this.print(answer);
 		});
 	}
@@ -289,12 +314,10 @@ class Runner {
 			if (answer === undefined) return;
 			const url = answer.payment_page_url;
 			if (typeof url !== "string") {
-				const status = answer.invoice?.status;
-				throw new CliError(
-					ErrorKind.REFUSED,
-					"NOTHING_TO_PAY",
-					status ? `Nothing to pay on order ${order}: its invoice is ${status}.` : `Nothing to pay on order ${order}: it has no invoice yet.`
-				);
+				const reason = answer.invoice === null ? "it has no invoice yet" : `its invoice is ${answer.invoice.status}`;
+				// The answer still tells the agent what the document is.
+				this.print(answer, `Invoice status: ${answer.invoice?.status ?? "no invoice yet"}`);
+				throw new CliError(ErrorKind.REFUSED, "NOTHING_TO_PAY", `Nothing to pay on order ${order}: ${reason}.`);
 			}
 			this.print(answer, `Pay at: ${url}\nInvoice status: ${answer.invoice?.status ?? "unknown"}`);
 			// The page is printed first: a browser that does not open costs nothing.
@@ -332,8 +355,22 @@ class Runner {
 const UPLOAD_USAGE = "Usage: circuitninja +upload <file> --order <order> [--item <item>]";
 const PAY_USAGE = "Usage: circuitninja +pay <order> [--no-browser]";
 
+/** The usage `--help` prints for each command the CLI owns. */
+const COMMAND_USAGE: Record<string, string> = {
+	"+login": "Usage: circuitninja +login [--device] [--no-browser]",
+	"+logout": "Usage: circuitninja +logout",
+	"+upload": UPLOAD_USAGE,
+	"+pay": PAY_USAGE,
+	list: "Usage: circuitninja list",
+	search: "Usage: circuitninja search <text>",
+	get: "Usage: circuitninja get <tool>",
+};
+
+/** Room for the server to store the file and wait for its finalization. */
+const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+
 /** The fields of get_amount_due's answer that +pay reads (PAY.reads). */
-type AmountDue = { invoice: { status?: string } | null; payment_page_url: string | null };
+type AmountDue = { invoice: { status: string } | null; payment_page_url: string | null };
 
 type CommandOptions = Record<string, { type: "string" | "boolean" }>;
 

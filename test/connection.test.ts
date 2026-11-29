@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
-import { connectionFailure } from "../src/connection";
+import { callFailure, connectionFailure } from "../src/connection";
 import { ExitCode } from "../src/errors";
 
 test("parameters the server rejects exit 2, not retryable", () => {
@@ -12,11 +12,20 @@ test("parameters the server rejects exit 2, not retryable", () => {
 	expect(failure.message).toContain("bad order_uid");
 });
 
-test("another protocol error exits 4 and is never retryable, because the server may have acted", () => {
-	const failure = connectionFailure(new McpError(ErrorCode.InternalError, "boom"));
-	expect({ exit: failure.exitCode, retryable: failure.retryable, code: failure.code }).toEqual({
+test("another protocol error exits 4; retryable while connecting, never once a tool call was sent", () => {
+	const error = new McpError(ErrorCode.InternalError, "boom");
+	const connecting = connectionFailure(error);
+	expect({ exit: connecting.exitCode, retryable: connecting.retryable, code: connecting.code }).toEqual({
 		exit: ExitCode.UNAVAILABLE,
-		retryable: false,
+		retryable: true,
 		code: "PROTOCOL_ERROR",
 	});
+	const calling = callFailure(connecting, error);
+	expect({ exit: calling.exitCode, retryable: calling.retryable }).toEqual({ exit: ExitCode.UNAVAILABLE, retryable: false });
+	expect(calling.message).toContain("may have acted");
+});
+
+test("a call whose connection was refused never left, so it stays retryable", () => {
+	const error = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+	expect(callFailure(connectionFailure(error), error).retryable).toBe(true);
 });

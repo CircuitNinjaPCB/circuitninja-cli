@@ -6,6 +6,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import snapshot from "../schema/tools.json";
+import type { JsonSchema } from "../src/arguments";
+import { fieldSchema } from "../src/drift";
 import { TOOL_USES } from "../src/uses";
 import { type Platform, startPlatform, TOKEN } from "./platform";
 
@@ -26,10 +28,10 @@ test("the snapshot holds exactly the tools the hand-written commands use", () =>
 test("every field a command sends or reads is in the snapshot", () => {
 	for (const use of TOOL_USES) {
 		const tool = recorded.find((entry) => entry.name === use.tool);
-		const input = Object.keys(tool?.inputSchema.properties ?? {});
-		const output = Object.keys(tool?.outputSchema?.properties ?? {});
-		expect({ tool: use.tool, missing: use.sends.filter((field) => !input.includes(field)) }).toEqual({ tool: use.tool, missing: [] });
-		expect({ tool: use.tool, missing: use.reads.filter((field) => !output.includes(field)) }).toEqual({ tool: use.tool, missing: [] });
+		const input = tool?.inputSchema as JsonSchema | undefined;
+		const output = tool?.outputSchema as JsonSchema | undefined;
+		expect({ tool: use.tool, missing: use.sends.filter((field) => !fieldSchema(input, field)) }).toEqual({ tool: use.tool, missing: [] });
+		expect({ tool: use.tool, missing: use.reads.filter((field) => !fieldSchema(output, field)) }).toEqual({ tool: use.tool, missing: [] });
 	}
 });
 

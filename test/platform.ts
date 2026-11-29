@@ -45,6 +45,11 @@ export type PlatformOptions = {
 	driftedUpload?: boolean;
 	/** The largest request body /mcp accepts; larger ones answer 413. */
 	maxBodyBytes?: number;
+	/**
+	 * How upload_gerber fails after it is called: `internal` refuses with
+	 * INTERNAL_SERVER_ERROR, `drop` closes the connection without answering.
+	 */
+	failUpload?: "internal" | "drop";
 };
 
 /** As the platform's ordering tools take an order: its uid or pretty id. */
@@ -146,6 +151,9 @@ function buildServer(calls: Platform["calls"], version: string, options: Platfor
 		},
 		async (args) => {
 			calls.push({ name: "upload_gerber", arguments: args });
+			if (options.failUpload === "internal") {
+				return { isError: true, content: [{ type: "text", text: "INTERNAL_SERVER_ERROR: unexpected failure" }] };
+			}
 			const content = (args as { content?: string }).content ?? "";
 			const bytes = Buffer.from(content, "base64");
 			if (bytes.toString("base64") !== content) {
@@ -285,6 +293,12 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 			return json(response, 413, { error: "payload_too_large" });
 		}
 		const parsed = await body(request);
+		const call = parsed as { method?: string; params?: { name?: string } } | undefined;
+		if (options.failUpload === "drop" && call?.method === "tools/call" && call.params?.name === "upload_gerber") {
+			calls.push({ name: "upload_gerber", arguments: call.params });
+			request.socket.destroy();
+			return;
+		}
 		if ((parsed as { method?: string } | undefined)?.method === "tools/list") lists++;
 		const server = buildServer(calls, options.version ?? "1.0.0", options);
 		const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
