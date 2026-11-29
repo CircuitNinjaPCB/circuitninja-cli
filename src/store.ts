@@ -105,7 +105,11 @@ export class CredentialStore {
 
 	private async read(): Promise<CredentialsFile | undefined> {
 		try {
-			return await readJson<CredentialsFile>(this.path);
+			const all = await readJson<unknown>(this.path);
+			if (all === undefined) return undefined;
+			// Valid JSON of another shape would be written back over, losing it.
+			if (typeof all !== "object" || all === null || Array.isArray(all)) throw new SyntaxError("not an object");
+			return all as CredentialsFile;
 		} catch (error) {
 			if (error instanceof SyntaxError) {
 				throw new CliError(
@@ -187,7 +191,11 @@ export class CredentialStore {
 			return await this.holding.run(true, work);
 		} finally {
 			// Remove the lock only while it is still this process's own.
-			if ((await readLock(lockPath)) === mine) await rm(lockPath, { force: true });
+			if ((await readLock(lockPath)) === mine) {
+				await rm(lockPath, { force: true }).catch((error) => {
+					throw fileFailure(lockPath, "write", error);
+				});
+			}
 		}
 	}
 

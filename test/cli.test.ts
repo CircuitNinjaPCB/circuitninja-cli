@@ -48,12 +48,18 @@ async function run(
 		XDG_CACHE_HOME: join(home, "cache"),
 	};
 	if (options.token !== null) environ.CIRCUITNINJA_TOKEN = options.token ?? TOKEN;
+	// A pipe gives its text once; a second read finds it drained.
+	let stdin = options.stdin ?? "";
 	const code = await main({
 		argv,
 		environ,
 		stdout: (text) => out.push(text),
 		stderr: (text) => err.push(text),
-		readStdin: async () => options.stdin ?? "",
+		readStdin: async () => {
+			const text = stdin;
+			stdin = "";
+			return text;
+		},
 		isTty: options.tty ?? false,
 		openBrowser: options.onOpen ?? (async () => options.browser ?? false),
 	});
@@ -448,6 +454,16 @@ describe("a credentials file the CLI cannot use", () => {
 		expect(await readFile(`${credentialsPath()}.damaged`, "utf8")).toBe("{ broken");
 	});
 
+	test("valid JSON that is not an object is damaged too, and never written back", async () => {
+		await mkdir(join(home, "config", "circuitninja"), { recursive: true });
+		await writeFile(credentialsPath(), "[]");
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.AUTH);
+		expect(JSON.parse(result.stderr).code).toBe("CREDENTIALS_DAMAGED");
+		expect((await run(["+logout"], { token: null })).code).toBe(ExitCode.OK);
+		expect(await readFile(`${credentialsPath()}.damaged`, "utf8")).toBe("[]");
+	});
+
 	test("one the CLI cannot read exits 3, names it, and is not retryable", async () => {
 		await mkdir(credentialsPath(), { recursive: true });
 		const result = await run(["list"], { token: null });
@@ -485,6 +501,27 @@ describe("a tool list cached before a deploy", () => {
 		const result = await run(["get_price_quote", "--input", "-", "--layers", "2"], { stdin: '{"quantity":3}' });
 		expect(result.code).toBe(ExitCode.OK);
 		expect(platform.calls.at(-1)?.arguments).toEqual({ quantity: 3, layers: "2" });
+	});
+
+	test("a file named with @ is read once, even a pipe that gives its text once", async () => {
+		await editCache((tools) =>
+			tools.map((tool) => {
+				if (tool.name === "get_price_quote") delete tool.inputSchema.properties.layers;
+				return tool;
+			})
+		);
+		const fifo = join(home, "thickness");
+		Bun.spawnSync(["mkfifo", fifo]);
+		const writer = Bun.spawn(["sh", "-c", `printf 1.6 > "${fifo}"`]);
+		const result = await run(["get_price_quote", "--quantity", "1", "--thickness", `@${fifo}`, "--layers", "2"]);
+		writer.kill();
+		expect(result.code).toBe(ExitCode.OK);
+		expect(platform.calls.at(-1)?.arguments).toEqual({ quantity: 1, thickness: "1.6", layers: "2" });
+	}, 3000);
+
+	test("a flag unknown to the fresh list too is a usage error, exit 2", async () => {
+		const result = await run(["get_price_quote", "--quantity", "1", "--no-such-flag", "x"]);
+		expect(result.code).toBe(ExitCode.USAGE);
 	});
 });
 

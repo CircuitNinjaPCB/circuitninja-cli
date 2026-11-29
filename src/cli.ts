@@ -156,11 +156,22 @@ class Runner {
 	}
 
 	private stdin: Promise<string> | undefined;
+	private readonly files = new Map<string, Promise<string>>();
 
-	/** Stdin is read once, so an input checked twice (a stale tool list) still has it. */
+	/**
+	 * Each input is read once, so arguments built twice (over a stale tool
+	 * list, then a fresh one) get the same text even from a pipe.
+	 */
 	private sources(): InputSources {
 		return {
-			readFile: (path) => readFile(path, "utf8"),
+			readFile: (path) => {
+				let text = this.files.get(path);
+				if (!text) {
+					text = readFile(path, "utf8");
+					this.files.set(path, text);
+				}
+				return text;
+			},
 			readStdin: () => {
 				this.stdin ??= this.io.readStdin();
 				return this.stdin;
@@ -178,13 +189,16 @@ class Runner {
 			return await work(await connection.tools());
 		} catch (error) {
 			if (!(error instanceof CliError) || error.kind !== ErrorKind.USAGE || connection.toolsAreLive) throw error;
-			return work(await connection.tools({ fresh: true }));
+			// The fresh list only might help; when it cannot be had, the usage error stands.
+			const fresh = await connection.tools({ fresh: true }).catch(() => undefined);
+			if (!fresh) throw error;
+			return work(fresh);
 		}
 	}
 
 	async run(command: string | undefined, args: string[]): Promise<void> {
 		if (command === "help" && args[0] === "--skill") {
-			return this.withConnection(async (connection) => this.io.stdout(terminalText(skillDocument(await connection.tools()))));
+			return this.withConnection(async (connection) => this.io.stdout(terminalText(skillDocument(await connection.tools({ fresh: true })))));
 		}
 		if (command === undefined || command === "help") {
 			this.io.stdout(HELP);

@@ -64,7 +64,8 @@ Discovery commands:
 - A boolean field is `--flag`, `--no-flag`, or `--flag true|false`.
 - The whole input comes as one JSON object: `--input '<json>'`,
   `--input @file.json`, or `--input -` for stdin. Flags override its fields.
-- A value `@path` reads the file's contents; `@@text` is the literal `@text`.
+- A value `@path` reads the file's contents, once per command even when the
+  arguments are checked twice; `@@text` is the literal `@text`.
 - The final arguments, from `--input` and flags together, are checked against
   the tool's input schema: an unknown flag or field, a missing required field,
   or a value the schema refuses fails before any request, with exit code `2`.
@@ -173,7 +174,7 @@ token already refreshed by another uses the new one.
   retryable. Commands in one process wait for each other the same way.
 - A `CIRCUITNINJA_TOKEN` the server answers `401` to exits `3` and says the
   variable's token was refused; it is never refreshed.
-- A credentials file that is not valid JSON exits `3`. `+login` and `+logout`
+- A credentials file that is not a valid JSON object exits `3`. `+login` and `+logout`
   move it aside to `credentials.json.damaged` and go on, so `+login` repairs
   it.
 - A credentials file the CLI cannot read or write exits `3`, names the file
