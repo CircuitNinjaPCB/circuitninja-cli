@@ -9,17 +9,24 @@ release="$1"
 platform="$2"
 work="$(mktemp -d)"
 
-# Port 0: the system picks a free one, and the server names it.
-python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$release" >"$work/server.log" 2>&1 &
+# A free port the system picks; the server is ready once it answers.
+port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+python3 -m http.server "$port" --bind 127.0.0.1 --directory "$release" >"$work/server.log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
-port=""
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-	port="$(sed -n 's/.* port \([0-9][0-9]*\).*/\1/p' "$work/server.log" | head -n 1)"
-	[ -n "$port" ] && break
+ready=""
+for _ in $(seq 1 30); do
+	if curl -fsS -o /dev/null "http://127.0.0.1:$port/latest/download/SHA256SUMS" 2>/dev/null; then
+		ready=1
+		break
+	fi
 	sleep 1
 done
-[ -n "$port" ] || { cat "$work/server.log" >&2; exit 1; }
+[ -n "$ready" ] || {
+	echo "the release server did not start" >&2
+	cat "$work/server.log" >&2
+	exit 1
+}
 
 export HOME="$work/home"
 mkdir -p "$HOME"
