@@ -1,0 +1,213 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { main } from "../src/cli";
+import { ExitCode } from "../src/errors";
+import { CredentialStore } from "../src/store";
+import { type Platform, startPlatform, TOKEN } from "./platform";
+
+let platform: Platform;
+let home: string;
+
+beforeAll(async () => {
+	platform = await startPlatform();
+});
+afterAll(async () => {
+	await platform.close();
+});
+beforeEach(async () => {
+	home = await mkdtemp(join(tmpdir(), "circuitninja-cli-"));
+	platform.calls.length = 0;
+});
+afterEach(async () => {
+	await rm(home, { recursive: true, force: true });
+});
+
+type Run = { code: number; stdout: string; stderr: string };
+
+async function run(argv: string[], options: { token?: string | null; tty?: boolean; stdin?: string } = {}): Promise<Run> {
+	const out: string[] = [];
+	const err: string[] = [];
+	const environ: Record<string, string | undefined> = {
+		CIRCUITNINJA_URL: platform.url,
+		XDG_CONFIG_HOME: join(home, "config"),
+		XDG_CACHE_HOME: join(home, "cache"),
+	};
+	if (options.token !== null) environ.CIRCUITNINJA_TOKEN = options.token ?? TOKEN;
+	const code = await main({
+		argv,
+		environ,
+		stdout: (text) => out.push(text),
+		stderr: (text) => err.push(text),
+		readStdin: async () => options.stdin ?? "",
+		isTty: options.tty ?? false,
+		openBrowser: async () => false,
+	});
+	return { code, stdout: out.join("\n"), stderr: err.join("\n") };
+}
+
+describe("discovery", () => {
+	test("list names every tool the server serves", async () => {
+		const result = await run(["list"]);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(JSON.parse(result.stdout)).toEqual([
+			{ name: "get_price_quote", title: "Price a board" },
+			{ name: "submit_order", title: "Submit an order" },
+		]);
+	});
+
+	test("search matches description text", async () => {
+		const result = await run(["search", "submits"]);
+		expect(JSON.parse(result.stdout).map((row: { name: string }) => row.name)).toEqual(["submit_order"]);
+	});
+
+	test("get prints the tool's schemas", async () => {
+		const result = await run(["get", "get_price_quote"]);
+		const tool = JSON.parse(result.stdout);
+		expect(tool.inputSchema.required).toEqual(["quantity"]);
+		expect(tool.outputSchema.properties.currency.type).toBe("string");
+	});
+
+	test("the tool list is cached and reused within a day", async () => {
+		const before = platform.listCount();
+		await run(["list"]);
+		await run(["list"]);
+		expect(platform.listCount() - before).toBe(1);
+	});
+
+	test("a tool's --help lists its flags from the schema", async () => {
+		const result = await run(["get_price_quote", "--help"]);
+		expect(result.stdout).toContain("--quantity <integer> (required)");
+		expect(result.stdout).toContain("--layers <2|4>");
+		expect(result.stdout).toContain("--organization-id <string>");
+	});
+});
+
+describe("calling a tool", () => {
+	test("flags become typed arguments and the structured result is printed", async () => {
+		const result = await run([
+			"get_price_quote",
+			"--quantity",
+			"5",
+			"--layers=4",
+			"--thickness",
+			"1.6",
+			"--organization-id",
+			"acme",
+			"--express",
+			"--tags",
+			"a",
+			"--tags",
+			"b",
+		]);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(JSON.parse(result.stdout)).toEqual({ total: 50, currency: "EUR" });
+		expect(platform.calls).toEqual([
+			{
+				name: "get_price_quote",
+				arguments: { quantity: 5, layers: "4", thickness: "1.6", organization_id: "acme", express: true, tags: ["a", "b"] },
+			},
+		]);
+	});
+
+	test("--input gives the whole input and flags override it", async () => {
+		const result = await run(["get_price_quote", "--input", "-", "--quantity", "2"], {
+			stdin: JSON.stringify({ quantity: 9, thickness: "1.6" }),
+		});
+		expect(result.code).toBe(ExitCode.OK);
+		expect(platform.calls[0]?.arguments).toEqual({ quantity: 2, thickness: "1.6" });
+	});
+
+	test("a string flag reads a file with @path", async () => {
+		const file = join(home, "thickness.txt");
+		await writeFile(file, "0.8");
+		await run(["get_price_quote", "--quantity", "1", "--thickness", `@${file}`]);
+		expect(platform.calls[0]?.arguments).toEqual({ quantity: 1, thickness: "0.8" });
+	});
+
+	test("--dry-run prints the call without sending it", async () => {
+		const result = await run(["get_price_quote", "--quantity", "3", "--dry-run"]);
+		expect(JSON.parse(result.stdout)).toEqual({ tool: "get_price_quote", arguments: { quantity: 3 } });
+		expect(platform.calls).toEqual([]);
+	});
+
+	test("a refusal exits 1 with the server's code and message on stderr", async () => {
+		const result = await run(["submit_order", "--order", "ORD-1"]);
+		expect(result.code).toBe(ExitCode.REFUSED);
+		expect(result.stdout).toBe("");
+		expect(JSON.parse(result.stderr)).toEqual({
+			code: "BAD_REQUEST",
+			message: "thickness: 0.4 is not currently available. Available: 1.6",
+			retryable: false,
+		});
+	});
+});
+
+describe("usage errors fail before any request", () => {
+	test.each([
+		[["get_price_quote", "--quantity", "5", "--colour", "red"], "Unknown flag --colour"],
+		[["get_price_quote", "--quantity", "five"], "--quantity takes a number"],
+		[["get_price_quote", "--quantity", "1.5"], "--quantity takes a whole number"],
+		[["get_price_quote", "--quantity", "1", "--layers", "6"], "--layers must be one of: 2, 4"],
+		[["get_price_quote"], "Missing --quantity"],
+		[["no_such_tool"], 'No tool named "no_such_tool"'],
+	])("%p", async (argv, message) => {
+		const result = await run(argv);
+		expect(result.code).toBe(ExitCode.USAGE);
+		expect(JSON.parse(result.stderr).message).toContain(message);
+		expect(platform.calls).toEqual([]);
+	});
+});
+
+describe("sign-in", () => {
+	test("without a token or a stored sign-in the CLI asks to sign in, exit 3", async () => {
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.AUTH);
+		expect(JSON.parse(result.stderr).code).toBe("NOT_SIGNED_IN");
+	});
+
+	test("a token the server refuses exits 3", async () => {
+		const result = await run(["list"], { token: "wrong" });
+		expect(result.code).toBe(ExitCode.AUTH);
+	});
+
+	test("--device says the platform does not serve it yet, exit 3", async () => {
+		const result = await run(["+login", "--device"], { token: null });
+		expect(result.code).toBe(ExitCode.AUTH);
+		expect(JSON.parse(result.stderr).code).toBe("DEVICE_FLOW_UNAVAILABLE");
+	});
+
+	test("+logout removes the stored sign-in", async () => {
+		const environ = { XDG_CONFIG_HOME: join(home, "config") };
+		const store = new CredentialStore(environ);
+		const target = new URL(platform.url).host;
+		await store.update(target, () => ({ tokens: { access_token: "x", token_type: "Bearer" } }));
+		const result = await run(["+logout"], { token: null });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(await store.get(target)).toEqual({});
+	});
+});
+
+describe("output", () => {
+	test("on a terminal, list prints aligned rows instead of JSON", async () => {
+		const result = await run(["list"], { tty: true });
+		expect(result.stdout.split("\n")).toEqual(["get_price_quote  Price a board", "submit_order     Submit an order"]);
+	});
+
+	test("on a terminal, an error is one readable line", async () => {
+		const result = await run(["get_price_quote"], { tty: true });
+		expect(result.stderr).toBe("error: Missing --quantity.");
+	});
+});
+
+describe("credential store", () => {
+	test("the file is readable by the user only", async () => {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: join(home, "config") });
+		await store.update("dev", () => ({ tokens: { access_token: "secret", token_type: "Bearer" } }));
+		const mode = (await stat(store.path)).mode & 0o777;
+		expect(mode).toBe(0o600);
+		expect(JSON.parse(await readFile(store.path, "utf8")).dev.tokens.access_token).toBe("secret");
+	});
+});
