@@ -168,9 +168,12 @@ function buildServer(calls: Platform["calls"], version: string, options: Platfor
 					),
 			},
 			outputSchema: {
+				item_id: z.string(),
+				file_id: z.string(),
 				status: z.string(),
 				validation: z.object({ typical_wait_seconds: z.number(), next: z.string() }).optional(),
 			},
+			annotations: { readOnlyHint: false },
 		},
 		async (args) => {
 			calls.push({ name: "upload_gerber", arguments: args });
@@ -203,6 +206,7 @@ function buildServer(calls: Platform["calls"], version: string, options: Platfor
 				supplier: z.looseObject({}),
 				payment_page_url: z.string().nullable(),
 			},
+			annotations: { readOnlyHint: true },
 		},
 		async ({ order_id }) => {
 			calls.push({ name: "get_amount_due", arguments: { order_id } });
