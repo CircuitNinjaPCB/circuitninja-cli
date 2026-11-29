@@ -59,22 +59,31 @@ Discovery commands:
 - Values are coerced by the schema: a field typed string stays a string even
   when it looks like a number.
 - A single value given to an array field becomes a one-item array.
-- Object and array fields, or the whole input, come as JSON: `--json '<json>'`,
-  `--json @file.json`, or `--json -` for stdin. Flags override fields of the
-  JSON input.
-- `key=@path` reads a file's contents as the field's string value.
-- An unknown flag or a value the schema refuses fails before any request, with
-  exit code `2`.
-- `--dry-run` validates the input and prints the request without sending it.
+- An object field takes JSON. An array field takes JSON (`[...]`) or repeats:
+  `--tags a --tags b`.
+- A boolean field is `--flag`, `--no-flag`, or `--flag true|false`.
+- The whole input comes as one JSON object: `--input '<json>'`,
+  `--input @file.json`, or `--input -` for stdin. Flags override its fields.
+- A value `@path` reads the file's contents; `@@text` is the literal `@text`.
+- The final arguments, from `--input` and flags together, are checked against
+  the tool's input schema: an unknown flag or field, a missing required field,
+  or a value the schema refuses fails before any request, with exit code `2`.
+- `--dry-run` checks the input and prints the request without sending it.
+- The CLI's own flags (`--json`, `--env`, `--dry-run`, `--help`, `-h`,
+  `--no-browser`, `--device`) are read anywhere on the line. A value that
+  starts with `--` is written `--flag=--value`.
 
 ## Output
 
-- `--json`: the tool's structured result on stdout, nothing else. Errors go to
-  stderr as one JSON object `{ "code", "message", "retryable" }`.
-- Without `--json` and on a terminal (TTY): a readable rendering of the same
-  result.
-- Without a TTY: no spinner, no colour, no prompt. A missing input is an error
-  that names the flag to pass.
+- `--json`, and always when stdout is not a terminal: the tool's structured
+  result on stdout as JSON, nothing else. Errors go to stderr as one JSON
+  object `{ "code", "message", "retryable" }`. `code` is the server's refusal
+  code (`NOT_FOUND`, `BAD_REQUEST`, …) or the CLI's own (`USAGE`,
+  `NOT_SIGNED_IN`, …).
+- On a terminal without `--json`: lists as aligned rows, errors as one
+  `error: <message>` line.
+- The CLI never prompts. A missing input is an error that names the flag to
+  pass.
 
 ## Exit Codes
 
@@ -84,7 +93,7 @@ Discovery commands:
 | `1` | The tool refused (a business refusal from the server). |
 | `2` | Invalid usage or input, caught before the request. |
 | `3` | Not signed in, token expired or revoked, or scope insufficient. |
-| `4` | Network failure or server error; the call may be retried. |
+| `4` | Network failure or server error. The error's `retryable` says whether trying again may help. |
 | `5` | The CLI is too old for the server; the message names the update command. |
 
 ## Sign-In
@@ -94,14 +103,21 @@ The client registers itself (dynamic client registration) and asks for the
 `ordering` scope.
 
 - **Browser on this machine:** authorization code with PKCE (S256), redirect
-  to a loopback port the system picks.
-- **No browser** (SSH, sandbox, CI) or `--device`: the device authorization
-  grant (RFC 8628). The CLI prints the verification URL and a user code, then
-  polls the token endpoint until the user approves or the code expires.
+  to `http://127.0.0.1:<port>/callback` on a port the system picks. The port
+  stays open until the token exchange ends, so a repeated redirect still gets
+  the signed-in page. A request to that port without the sign-in's `state` is
+  answered and ignored. `--no-browser` prints the link instead of opening it,
+  for a browser on the same machine. The sign-in waits five minutes. An
+  abandoned or failed `+login` keeps the previous sign-in.
+- **Device code** (`--device`), for machines without a browser (SSH, sandbox,
+  CI): the device authorization grant (RFC 8628). The CLI prints the
+  verification URL and a user code, then polls the token endpoint until the
+  user approves or the code expires.
 
-The CLI picks the browser flow when it can open a browser and the device flow
-otherwise. Both give the same token; the user revokes it in the platform's
-settings like any other connected agent.
+The CLI opens the browser itself. When it cannot, it stops at once with exit
+code `3`, naming the ways in: `--no-browser`, `--device`, or
+`CIRCUITNINJA_TOKEN`. Both flows give the same token; the user revokes it in
+the platform's settings like any other connected agent.
 
 The device flow needs the platform's device authorization endpoint and its
 `/device` page; until the platform serves them, `--device` fails with exit
@@ -112,17 +128,37 @@ code `3` and says so.
 The CLI looks for a token in this order and uses the first it finds:
 
 1. `CIRCUITNINJA_TOKEN` environment variable.
-2. The OS keychain.
-3. `~/.config/circuitninja/credentials.json`, mode `0600`.
+2. `$XDG_CONFIG_HOME/circuitninja/credentials.json` (default
+   `~/.config/circuitninja/credentials.json`), mode `0600`, one entry per
+   environment.
 
 A token is never accepted as a command-line argument and never printed or
-logged. The CLI refreshes an expired access token with its refresh token
-before reporting exit code `3`.
+logged. An error about the credentials file names the file, never its content.
+
+Every refresh runs in the CLI under a lock file beside the credentials
+(`credentials.json.lock`, holding the owner's process id), so commands started
+together spend the single-use refresh token once. A command that finds the
+token already refreshed by another uses the new one.
+
+- A stored access token that expires within a minute is refreshed before the
+  command connects.
+- A stored token the server answers `401` to is refreshed, and the request is
+  sent once more.
+- The server refuses the refresh token or the client: the stored tokens are
+  dropped, and the command exits `3` asking for `+login`.
+- The refresh cannot reach the server or the server fails: exit `4`,
+  retryable, and the stored sign-in stays.
+- A lock whose owner is gone, or older than 30 seconds, is taken over. A
+  command waits at most 15 seconds for a held lock, then exits `4`,
+  retryable.
+- A `+login` whose client the server refuses forgets that client, so the next
+  `+login` registers again.
 
 ## Schema Cache And Drift
 
-- The tool list is cached per environment for 24 hours and revalidated
-  earlier when the server reports a new version.
+- The tool list is cached per environment in
+  `$XDG_CACHE_HOME/circuitninja/` for 24 hours, and fetched again earlier when
+  the server reports another version at connect.
 - Hand-written commands are typed from a committed snapshot of `tools/list`
   (`schema/tools.json`). At run time the CLI compares the live schema of each
   tool a hand-written command uses with the snapshot; a breaking difference
@@ -133,6 +169,7 @@ before reporting exit code `3`.
 - Default: `https://circuitninja.com/mcp`.
 - `--env dev|stage|prod` or `CIRCUITNINJA_URL` selects another platform.
 - Tokens and caches are kept per environment.
+- An address that answers `404` for the MCP endpoint exits `2`.
 
 ## Install
 

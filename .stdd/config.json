@@ -40,5 +40,7 @@
 		"preflight": [],
 		"briefExclude": [],
 		"guardHook": false
-	}
+	},
+	"baseRef": "origin/main",
+	"redPattern": "[1-9][0-9]* fail"
 }
