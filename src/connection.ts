@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import packageJson from "../package.json";
 import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
@@ -39,10 +39,18 @@ export function connectionFailure(error: unknown, endpoint?: URL): CliError {
 	if (error instanceof OAuthError) {
 		return notSignedIn(`Sign-in failed: ${printable(error.message)}. Run \`circuitninja +login\`.`);
 	}
+	// The request reached the server, which may have acted on it: never retryable.
+	if (error instanceof McpError) {
+		if (error.code === ErrorCode.InvalidParams) return usage(printable(error.message));
+		return new CliError(ErrorKind.UNAVAILABLE, "PROTOCOL_ERROR", printable(error.message));
+	}
 	if (error instanceof StreamableHTTPError) {
 		if (error.code === 401) return notSignedIn();
 		if (error.code === 403) {
 			return new CliError(ErrorKind.AUTH, "FORBIDDEN", "This sign-in may not order. Run `circuitninja +login` again.");
+		}
+		if (error.code === 413) {
+			return usage("The request is too large for the platform (413). A file sent with +upload must be smaller.");
 		}
 		if (error.code === 404) {
 			return usage(`No MCP endpoint at ${endpoint?.href ?? "this address"}. Check --env or CIRCUITNINJA_URL.`);
@@ -92,7 +100,14 @@ export class Connection {
 		};
 
 		const transport = new StreamableHTTPClientTransport(target.mcpUrl, { fetch: authorized });
-		const client = new Client({ name: "circuitninja-cli", version: CLI_VERSION });
+		// Answers are passed on as the server sent them, never judged against the
+		// tool's output schema: the tool has acted by then (docs/contract.md
+		// "Output"). Without this, the SDK judges them only in a process that
+		// listed the tools itself, so a cached tool list would change the outcome.
+		const client = new Client(
+			{ name: "circuitninja-cli", version: CLI_VERSION },
+			{ jsonSchemaValidator: { getValidator: () => (input) => ({ valid: true, data: input as never, errorMessage: undefined }) } }
+		);
 		try {
 			await client.connect(transport);
 		} catch (error) {

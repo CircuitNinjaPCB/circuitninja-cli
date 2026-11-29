@@ -16,6 +16,7 @@ web-services). The CLI adds no rule and no bypass.
 - [Exit Codes](#exit-codes)
 - [Sign-In](#sign-in)
 - [Tokens](#tokens)
+- [Upload And Pay](#upload-and-pay)
 - [Schema Cache And Drift](#schema-cache-and-drift)
 - [Environments](#environments)
 - [Install](#install)
@@ -40,8 +41,8 @@ Hand-written commands start with `+`, so a server tool can never shadow one:
 | --- | --- |
 | `+login [--device]` | Signs in; see [Sign-In](#sign-in). |
 | `+logout` | Forgets the stored token. |
-| `+upload <file> [options]` | Reads a Gerber archive from disk and uploads it through `upload_gerber`. The file never passes through the agent's context. |
-| `+pay <order>` | Prints the payment page of an order and opens it when a browser is available. |
+| `+upload <file> --order <order> [--item <item>]` | Uploads a Gerber archive from disk through `upload_gerber`; see [Upload And Pay](#upload-and-pay). |
+| `+pay <order>` | Prints the payment page of an order and opens it when a browser is available; see [Upload And Pay](#upload-and-pay). |
 
 Discovery commands:
 
@@ -84,6 +85,15 @@ Discovery commands:
   `error: <message>` line.
 - The CLI never prompts. A missing input is an error that names the flag to
   pass.
+- The answer is printed as the server sent it. The CLI does not judge it
+  against the tool's output schema: by the time an answer arrives the tool
+  has acted, and refusing the answer would hide an action that happened. The
+  output fields a hand-written command reads are guarded by the drift check
+  ([Schema Cache And Drift](#schema-cache-and-drift)).
+- An error in the MCP protocol itself, such as parameters the server
+  rejects, exits `2` when it names invalid parameters and `4` otherwise,
+  never `retryable`: the request reached the server, which may have acted
+  on it.
 
 ## Exit Codes
 
@@ -154,15 +164,55 @@ token already refreshed by another uses the new one.
 - A `+login` whose client the server refuses forgets that client, so the next
   `+login` registers again.
 
+## Upload And Pay
+
+`+upload <file> --order <order> [--item <item>]`:
+
+- Reads the file and calls `upload_gerber` with the order, the item when
+  given, the file's base name as `name`, the bytes as padded base64 in
+  `content`, and their hex SHA-256 in `sha256`, so the server can prove the
+  bytes arrived intact. Without `--item` the server adds a new item; the
+  platform's contract says when that is wanted.
+- The file never passes through the agent's context: the CLI prints no file
+  content. `--dry-run` prints the call with `content` replaced by the file's
+  size in bytes.
+- Prints the tool's answer: the item and file ids and the finalization
+  `status`. A status other than `completed` is the server's answer, not a
+  failure, and exits `0`.
+- A file the CLI cannot read exits `2`. A body larger than the endpoint
+  accepts (`413`) exits `2` and says the file is too large.
+
+`+pay <order>`:
+
+- Calls `get_amount_due` and prints its answer. When the answer names a
+  `payment_page_url`, the CLI prints it and opens it in the browser, unless
+  `--no-browser` is given or there is no browser.
+- When there is no `payment_page_url`, nothing is owed: it exits `1` with
+  code `NOTHING_TO_PAY` and the invoice's status, or says the order has no
+  invoice yet.
+- The CLI pays nothing, confirms nothing and stores no payment detail. The
+  customer pays on that page; `+pay` or `get_amount_due` again tells whether
+  the document is settled.
+
 ## Schema Cache And Drift
 
 - The tool list is cached per environment in
   `$XDG_CACHE_HOME/circuitninja/` for 24 hours, and fetched again earlier when
   the server reports another version at connect.
-- Hand-written commands are typed from a committed snapshot of `tools/list`
-  (`schema/tools.json`). At run time the CLI compares the live schema of each
-  tool a hand-written command uses with the snapshot; a breaking difference
-  fails with exit code `5` instead of sending a stale request.
+- Hand-written commands are typed from a committed snapshot of the tools they
+  use (`schema/tools.json`, the tools' entries from `tools/list`). Each
+  command names the input fields it sends and the output fields it reads.
+- At run time the CLI compares the live schema of each tool a hand-written
+  command uses with the snapshot. A breaking difference fails with exit code
+  `5` and asks to update the CLI, instead of sending a stale request:
+  - a field the command sends is gone or has another type;
+  - an input field the command does not send became required;
+  - a field the command reads is gone from the output or has another type.
+  Any other change, such as a new optional field or a new description, is
+  not breaking.
+- `bun scripts/snapshot-tools.ts` refreshes the snapshot from a signed-in
+  platform. The test platform serves these tools exactly as the snapshot
+  records them, and a test keeps the two equal.
 
 ## Environments
 
