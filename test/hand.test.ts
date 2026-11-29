@@ -120,6 +120,8 @@ describe("+upload", () => {
 			expect(result.code).toBe(ExitCode.OUTDATED);
 			expect(JSON.parse(result.stderr)).toMatchObject({ code: "SCHEMA_DRIFT", retryable: false });
 			expect(result.stderr).toContain("content");
+			// The message names the update command itself.
+			expect(result.stderr).toContain("install.sh | sh");
 			expect(drifted.calls).toEqual([]);
 		});
 	});
@@ -152,6 +154,14 @@ describe("+upload", () => {
 				expect(failing.calls.length).toBe(1);
 			});
 		}
+	});
+
+	test("an answer without structured content is still printed, exit 0", async () => {
+		await withPlatform({ unstructuredUpload: true }, async (other) => {
+			const result = await run(["+upload", board, "--order", "ORD-7"], { on: other });
+			expect(result.code).toBe(ExitCode.OK);
+			expect(JSON.parse(result.stdout)).toMatchObject({ status: "completed" });
+		});
 	});
 
 	test("--help prints the usage and sends nothing", async () => {
@@ -223,6 +233,13 @@ describe("+pay", () => {
 		const result = await run(["+pay", "NEW-1"]);
 		expect(result.code).toBe(ExitCode.REFUSED);
 		expect(result.stderr).toContain("no invoice yet");
+	});
+
+	test("opens only an https page, and still prints another", async () => {
+		const result = await run(["+pay", "ODD-1"]);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(result.opened).toEqual([]);
+		expect(JSON.parse(result.stdout).payment_page_url).toBe("file:///etc/passwd");
 	});
 
 	test("an unknown order is the server's refusal, and a missing order a usage error", async () => {

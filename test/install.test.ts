@@ -9,7 +9,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { buildRelease, type Platform } from "../scripts/release";
+import { assertReleaseDir, buildRelease, type Platform } from "../scripts/release";
 import packageJson from "../package.json";
 
 const SCRIPT = join(import.meta.dir, "..", "install.sh");
@@ -439,4 +439,13 @@ test("the release build refuses an output directory that holds the checkout", as
 	const root = join(import.meta.dir, "..");
 	await expect(buildRelease(root, [hostPlatform])).rejects.toThrow("refusing");
 	await expect(buildRelease(join(root, ".."), [hostPlatform])).rejects.toThrow("refusing");
+});
+
+test("the release directory is never one of the checkout's own", () => {
+	const root = join(import.meta.dir, "..");
+	for (const inside of [root, join(root, "src"), join(root, ".git"), join(root, "dist")]) {
+		expect(() => assertReleaseDir(inside)).toThrow("refusing to empty");
+	}
+	expect(() => assertReleaseDir(join(root, "dist", "release"))).not.toThrow();
+	expect(() => assertReleaseDir(join(tmpdir(), "circuitninja-release"))).not.toThrow();
 });

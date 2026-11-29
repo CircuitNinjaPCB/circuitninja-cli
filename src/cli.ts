@@ -10,9 +10,10 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import snapshot from "../schema/tools.json";
 import { checkArguments, describeFlags, type InputSources, type JsonSchema, toolArguments } from "./arguments";
 import { assertFits } from "./drift";
-import { login } from "./auth";
+import { login, printable } from "./auth";
 import { CLI_VERSION, callFailure, Connection, connectionFailure } from "./connection";
 import { CliError, ErrorKind, ExitCode, type ExitCodeValue, toolRefusal, usage } from "./errors";
+import { skillDocument } from "./skill";
 import { CredentialStore } from "./store";
 import { resolveTarget, type Target } from "./target";
 import { PAY, type ToolUse, UPLOAD } from "./uses";
@@ -56,6 +57,7 @@ Commands:
   list                               List the platform's tools.
   search <text>                      Find tools by name or description.
   get <tool>                         Show a tool's input and output schema.
+  help --skill                       Print a SKILL.md for agents from the live tool list.
   <tool> [--flags] [--input <json>]  Call a tool. <tool> --help lists its flags.
 
 Global flags:
@@ -85,6 +87,9 @@ function splitGlobals(argv: string[]): { globals: Globals; rest: string[] } {
 	}
 	return { globals, rest };
 }
+
+/** Text from the server, kept from driving the terminal: lines stay, control characters go. */
+const terminalText = (text: string) => text.split("\n").map(printable).join("\n");
 
 const toolTitle = (tool: Tool) => tool.title ?? tool.annotations?.title ?? "";
 
@@ -133,7 +138,7 @@ class Runner {
 	}
 
 	private print(data: unknown, text?: string): void {
-		this.io.stdout(this.asJson || text === undefined ? JSON.stringify(data, null, 2) : text);
+		this.io.stdout(this.asJson || text === undefined ? JSON.stringify(data, null, 2) : terminalText(text));
 	}
 
 	private async withConnection<T>(work: (connection: Connection) => Promise<T>): Promise<T> {
@@ -150,11 +155,37 @@ class Runner {
 		}
 	}
 
+	private stdin: Promise<string> | undefined;
+
+	/** Stdin is read once, so an input checked twice (a stale tool list) still has it. */
 	private sources(): InputSources {
-		return { readFile: (path) => readFile(path, "utf8"), readStdin: this.io.readStdin };
+		return {
+			readFile: (path) => readFile(path, "utf8"),
+			readStdin: () => {
+				this.stdin ??= this.io.readStdin();
+				return this.stdin;
+			},
+		};
+	}
+
+	/**
+	 * Runs work over the tool list. A usage error from a cached list, such as
+	 * an unknown tool or flag, is tried once more over a fresh one: the tool
+	 * may have been deployed since the list was cached.
+	 */
+	private async overTools<T>(connection: Connection, work: (tools: Tool[]) => Promise<T>): Promise<T> {
+		try {
+			return await work(await connection.tools());
+		} catch (error) {
+			if (!(error instanceof CliError) || error.kind !== ErrorKind.USAGE || connection.toolsAreLive) throw error;
+			return work(await connection.tools({ fresh: true }));
+		}
 	}
 
 	async run(command: string | undefined, args: string[]): Promise<void> {
+		if (command === "help" && args[0] === "--skill") {
+			return this.withConnection(async (connection) => this.io.stdout(terminalText(skillDocument(await connection.tools()))));
+		}
 		if (command === undefined || command === "help") {
 			this.io.stdout(HELP);
 			return;
@@ -176,6 +207,7 @@ class Runner {
 			case "+pay":
 				return this.pay(args);
 			case "+logout":
+				await this.store.setAsideDamaged();
 				await this.store.forget(this.target.key);
 				this.print({ signed_out: true }, "Signed out.");
 				return;
@@ -186,7 +218,9 @@ class Runner {
 				return this.list(args.join(" ").toLowerCase());
 			case "get":
 				if (!args[0]) throw usage("get needs a tool name. `circuitninja list` names them.");
-				return this.withConnection(async (connection) => this.print(this.findTool(await connection.tools(), args[0] ?? "")));
+				return this.withConnection(async (connection) =>
+					this.print(await this.overTools(connection, async (tools) => this.findTool(tools, args[0] ?? "")))
+				);
 		}
 		if (command.startsWith("+")) throw usage(`Unknown command ${command}. Run \`circuitninja help\`.`);
 		return this.callTool(command, args);
@@ -215,12 +249,14 @@ class Runner {
 
 	private async callTool(name: string, flags: string[]): Promise<void> {
 		await this.withConnection(async (connection) => {
-			const tool = this.findTool(await connection.tools(), name);
 			if (this.globals.help) {
-				this.io.stdout(toolHelp(tool));
+				const tool = await this.overTools(connection, async (tools) => this.findTool(tools, name));
+				this.io.stdout(terminalText(toolHelp(tool)));
 				return;
 			}
-			const args = await toolArguments(tool.inputSchema as JsonSchema, flags, this.sources());
+			const args = await this.overTools(connection, (tools) =>
+				toolArguments(this.findTool(tools, name).inputSchema as JsonSchema, flags, this.sources())
+			);
 			if (this.globals.dryRun) {
 				this.print({ tool: name, arguments: args });
 				return;
@@ -241,11 +277,7 @@ class Runner {
 	): Promise<unknown> {
 		let result: CallToolResult;
 		try {
-			result = (await connection.client.callTool(
-				{ name, arguments: args },
-				undefined,
-				timeoutMs === undefined ? undefined : { timeout: timeoutMs }
-			)) as CallToolResult;
+			result = await connection.call(name, args, timeoutMs);
 		} catch (error) {
 			throw callFailure(connectionFailure(error), error);
 		}
@@ -321,7 +353,8 @@ class Runner {
 			}
 			this.print(answer, `Pay at: ${url}\nInvoice status: ${answer.invoice?.status ?? "unknown"}`);
 			// The page is printed first: a browser that does not open costs nothing.
-			if (!this.globals.noBrowser) await this.io.openBrowser(url);
+			// Only a web page is opened: the opener would run any other scheme.
+			if (!this.globals.noBrowser && isWebPage(url)) await this.io.openBrowser(url);
 		});
 	}
 
@@ -333,9 +366,10 @@ class Runner {
 				"Sign-in with a device code is not served by the platform yet. Sign in on a machine with a browser, or set CIRCUITNINJA_TOKEN."
 			);
 		}
+		await this.store.setAsideDamaged();
 		await login(this.store, this.target, async (url) => {
 			if (this.globals.noBrowser) {
-				this.io.stderr(`Open this link on this machine to sign in:\n${url.href}`);
+				this.io.stderr(`Open this link on this machine to sign in:\n${printable(url.href)}`);
 				return;
 			}
 			if (!(await this.io.openBrowser(url.href))) {
@@ -346,7 +380,7 @@ class Runner {
 						"Run `circuitninja +login --no-browser` and open the link where 127.0.0.1 is this machine, or set CIRCUITNINJA_TOKEN."
 				);
 			}
-			this.io.stderr(`Opened the browser to sign in. If it did not open, visit:\n${url.href}`);
+			this.io.stderr(`Opened the browser to sign in. If it did not open, visit:\n${printable(url.href)}`);
 		});
 		this.print({ signed_in: true, environment: this.target.key }, `Signed in to ${this.target.mcpUrl.origin}.`);
 	}
@@ -365,6 +399,14 @@ const COMMAND_USAGE: Record<string, string> = {
 	search: "Usage: circuitninja search <text>",
 	get: "Usage: circuitninja get <tool>",
 };
+
+function isWebPage(url: string): boolean {
+	try {
+		return new URL(url).protocol === "https:";
+	} catch {
+		return false;
+	}
+}
 
 /** Room for the server to store the file and wait for its finalization. */
 const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
@@ -390,7 +432,7 @@ function reportError(io: Io, error: CliError, asJson: boolean): void {
 	io.stderr(
 		asJson
 			? JSON.stringify({ code: error.code, message: error.message, retryable: error.retryable })
-			: `error: ${error.message}`
+			: `error: ${terminalText(error.message)}`
 	);
 }
 

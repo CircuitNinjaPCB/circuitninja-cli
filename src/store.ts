@@ -2,6 +2,7 @@
  * Credentials and caches on disk. Credentials live in one file readable by the
  * user only (mode 0600); see docs/contract.md "Tokens".
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -21,6 +22,23 @@ export type Credentials = {
 type CredentialsFile = Record<string, Credentials>;
 
 const APP_DIR = "circuitninja";
+
+const DAMAGED = "CREDENTIALS_DAMAGED";
+
+/**
+ * A credentials file the system will not let the CLI read or write. It names
+ * the file and the system's error code, never the content; retrying does not
+ * help until someone fixes the file.
+ */
+function fileFailure(path: string, action: "read" | "write", error: unknown): CliError {
+	if (error instanceof CliError) return error;
+	const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+	return new CliError(
+		ErrorKind.AUTH,
+		action === "read" ? "CREDENTIALS_UNREADABLE" : "CREDENTIALS_UNWRITABLE",
+		`Cannot ${action} ${path} (${code}).`
+	);
+}
 
 export function configDir(environ: Record<string, string | undefined>): string {
 	return join(environ.XDG_CONFIG_HOME || join(homedir(), ".config"), APP_DIR);
@@ -78,7 +96,8 @@ async function writePrivateJson(path: string, value: unknown): Promise<void> {
 
 export class CredentialStore {
 	readonly path: string;
-	private held = false;
+	/** Set inside the work that holds the lock, so that work may take it again. */
+	private readonly holding = new AsyncLocalStorage<true>();
 
 	constructor(environ: Record<string, string | undefined>) {
 		this.path = join(configDir(environ), "credentials.json");
@@ -91,24 +110,50 @@ export class CredentialStore {
 			if (error instanceof SyntaxError) {
 				throw new CliError(
 					ErrorKind.AUTH,
-					"CREDENTIALS_DAMAGED",
+					DAMAGED,
 					`The saved sign-in in ${this.path} is damaged. Run \`circuitninja +login\`.`
 				);
 			}
-			throw error;
+			throw fileFailure(this.path, "read", error);
 		}
+	}
+
+	private async write(all: CredentialsFile): Promise<void> {
+		await writePrivateJson(this.path, all).catch((error) => {
+			throw fileFailure(this.path, "write", error);
+		});
+	}
+
+	/**
+	 * Moves a damaged file aside to `<file>.damaged`, so +login and +logout
+	 * start from an empty one instead of stopping at it.
+	 */
+	async setAsideDamaged(): Promise<void> {
+		await this.withLock(async () => {
+			try {
+				await this.read();
+			} catch (error) {
+				if (!(error instanceof CliError) || error.code !== DAMAGED) throw error;
+				await rename(this.path, `${this.path}.damaged`).catch((failure) => {
+					throw fileFailure(this.path, "write", failure);
+				});
+			}
+		});
 	}
 
 	/**
 	 * Runs work while holding the credentials lock, so two processes never
 	 * write the file at once and never spend the same single-use refresh token.
-	 * Reentrant within one store.
+	 * Reentrant within the work that holds it; two calls of one process wait
+	 * for each other like two processes.
 	 */
 	async withLock<T>(work: () => Promise<T>): Promise<T> {
-		if (this.held) return work();
+		if (this.holding.getStore()) return work();
 		const lockPath = `${this.path}.lock`;
 		const mine = `${process.pid} ${randomBytes(8).toString("hex")}`;
-		await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
+		await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 }).catch((error) => {
+			throw fileFailure(lockPath, "write", error);
+		});
 		const deadline = Date.now() + LOCK_WAIT_MS;
 		for (;;) {
 			try {
@@ -117,7 +162,7 @@ export class CredentialStore {
 				await handle.close();
 				break;
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw fileFailure(lockPath, "write", error);
 				const theirs = await readLock(lockPath);
 				const age = Date.now() - ((await stat(lockPath).catch(() => undefined))?.mtimeMs ?? Date.now());
 				// An empty lock is one being written right now, unless it has sat for long.
@@ -138,11 +183,9 @@ export class CredentialStore {
 				await sleep(25 + Math.random() * 50);
 			}
 		}
-		this.held = true;
 		try {
-			return await work();
+			return await this.holding.run(true, work);
 		} finally {
-			this.held = false;
 			// Remove the lock only while it is still this process's own.
 			if ((await readLock(lockPath)) === mine) await rm(lockPath, { force: true });
 		}
@@ -156,7 +199,7 @@ export class CredentialStore {
 		await this.withLock(async () => {
 			const all = (await this.read()) ?? {};
 			all[key] = change(all[key] ?? {});
-			await writePrivateJson(this.path, all);
+			await this.write(all);
 		});
 	}
 
@@ -165,8 +208,10 @@ export class CredentialStore {
 			const all = await this.read();
 			if (!all?.[key]) return;
 			delete all[key];
-			if (Object.keys(all).length === 0) await rm(this.path, { force: true });
-			else await writePrivateJson(this.path, all);
+			if (Object.keys(all).length > 0) return this.write(all);
+			await rm(this.path, { force: true }).catch((error) => {
+				throw fileFailure(this.path, "write", error);
+			});
 		});
 	}
 }

@@ -37,7 +37,10 @@ const CALLBACK_PATH = "/callback";
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 /** Refresh this long before the access token expires, so a call never starts with a dying token. */
 export const REFRESH_MARGIN_MS = 60 * 1000;
-/** A refresh gives up well before another process may take the lock over (LOCK_STALE_MS). */
+/**
+ * A whole refresh, all its requests together, gives up well before another
+ * process may take the lock over (LOCK_STALE_MS).
+ */
 const REFRESH_TIMEOUT_MS = 20 * 1000;
 
 type ProviderOptions = {
@@ -249,25 +252,27 @@ export function authFailure(error: unknown): unknown {
 
 const SIGN_IN_AGAIN = "Your sign-in has expired. Run `circuitninja +login`.";
 
-const timedFetch: FetchLike = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
-
 /** Refusals that mean the refresh token or the client is gone for good. */
 const isFinalRefusal = (error: unknown) =>
 	error instanceof InvalidGrantError || error instanceof InvalidClientError || error instanceof UnauthorizedClientError;
+
+export type RefreshOptions = {
+	/** The access token the server just answered 401 to, if any. */
+	refused?: string;
+	now?: () => number;
+	timeoutMs?: number;
+};
 
 /**
  * Returns an access token that is not known to be expired or refused,
  * refreshing the stored sign-in when needed. All refreshes run here, under the
  * credentials lock, so commands started together spend the single-use refresh
  * token once.
- *
- * @param refused the access token the server just answered 401 to, if any.
  */
 export async function refreshSignIn(
 	store: CredentialStore,
 	target: Target,
-	refused?: string,
-	now: () => number = Date.now
+	{ refused, now = Date.now, timeoutMs = REFRESH_TIMEOUT_MS }: RefreshOptions = {}
 ): Promise<string> {
 	const due = (credentials: Credentials) =>
 		refused !== undefined
@@ -286,6 +291,10 @@ export async function refreshSignIn(
 		const refreshToken = current.tokens.refresh_token;
 		if (!refreshToken || !current.client) throw notSignedIn(SIGN_IN_AGAIN);
 
+		// One deadline for every request of this refresh, counted from the lock.
+		const deadline = AbortSignal.timeout(timeoutMs);
+		const timedFetch: FetchLike = (url, init) =>
+			fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline });
 		let tokens: OAuthTokens;
 		try {
 			const server = await discoverOAuthServerInfo(target.mcpUrl, { fetchFn: timedFetch });
@@ -307,7 +316,17 @@ export async function refreshSignIn(
 			const reason = error instanceof Error ? printable(error.message) : String(error);
 			throw new CliError(ErrorKind.UNAVAILABLE, "REFRESH_FAILED", `Cannot refresh the sign-in now: ${reason}`, true);
 		}
-		await store.update(target.key, (stored) => ({ ...stored, tokens, expiresAt: expiryOf(tokens, now()) }));
+		try {
+			await store.update(target.key, (stored) => ({ ...stored, tokens, expiresAt: expiryOf(tokens, now()) }));
+		} catch (error) {
+			// The old refresh token is spent, and the new one is in memory only.
+			if (!(error instanceof CliError)) throw error;
+			throw new CliError(
+				error.kind,
+				error.code,
+				`${error.message} The refreshed sign-in could not be kept: fix the file, then run \`circuitninja +login\`.`
+			);
+		}
 		return tokens.access_token;
 	});
 }
