@@ -239,6 +239,11 @@ export function authFailure(error: unknown): unknown {
 	if (error instanceof OAuthError) {
 		return notSignedIn(`Sign-in failed: ${printable(error.message)}. Run \`circuitninja +login\`.`);
 	}
+	// After the server refuses the stored client, the SDK stops without one;
+	// the next +login registers afresh.
+	if (error instanceof Error && /client information is required/i.test(error.message)) {
+		return notSignedIn("The platform no longer knows this CLI's registration. Run `circuitninja +login` again.");
+	}
 	return error;
 }
 
@@ -289,7 +294,9 @@ export async function refreshSignIn(
 				metadata: server.authorizationServerMetadata,
 				clientInformation: current.client,
 				refreshToken,
-				resource: resource ? new URL(resource) : undefined,
+				// Sent as the server names it: a URL object would add a trailing
+				// slash, and login sends the string unchanged.
+				resource,
 				fetchFn: timedFetch,
 			});
 		} catch (error) {

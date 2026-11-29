@@ -239,6 +239,7 @@ describe("a stored sign-in", () => {
 		const result = await run(["list"], { token: null });
 		expect(result.code).toBe(ExitCode.OK);
 		expect(platform.refreshes).toEqual([refresh]);
+		expect(platform.refreshResources.at(-1)).toBe(platform.url);
 		const stored = await storeFor().get(platformKey());
 		expect(stored.tokens?.refresh_token).not.toBe(refresh);
 		expect(stored.expiresAt).toBeGreaterThan(Date.now());

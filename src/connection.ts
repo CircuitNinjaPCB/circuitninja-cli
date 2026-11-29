@@ -86,6 +86,7 @@ export class Connection {
 			};
 			const response = await send(token);
 			if (response.status !== 401 || fixed) return response;
+			await response.body?.cancel();
 			token = await refreshSignIn(store, target, token, now);
 			return send(token);
 		};

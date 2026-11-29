@@ -20,6 +20,8 @@ export type Platform = {
 	refreshes: string[];
 	/** Issues a refresh token the token endpoint accepts once. */
 	issueRefreshToken: () => string;
+	/** The `resource` parameter of each refresh request. */
+	refreshResources: (string | null)[];
 	/** Client registrations received. */
 	registrations: () => number;
 	/** Makes the token endpoint answer 503, as during an outage. */
@@ -89,6 +91,7 @@ const json = (response: import("node:http").ServerResponse, status: number, valu
 export async function startPlatform(options: { version?: string } = {}): Promise<Platform> {
 	const calls: Platform["calls"] = [];
 	const refreshes: string[] = [];
+	const refreshResources: (string | null)[] = [];
 	/** Refresh tokens not yet used; each works once, as the platform rotates them. */
 	const liveRefreshTokens = new Set<string>();
 	const accessTokens = new Set([TOKEN]);
@@ -106,7 +109,8 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 	const http: Server = createServer(async (request, response) => {
 		const path = new URL(request.url ?? "/", "http://x").pathname;
 		if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") {
-			return json(response, 200, { resource: `${origin}/mcp`, authorization_servers: [origin] });
+			// As the platform serves it: the origin, without a trailing slash.
+			return json(response, 200, { resource: origin, authorization_servers: [origin] });
 		}
 		if (path === "/.well-known/oauth-authorization-server") {
 			return json(response, 200, {
@@ -129,6 +133,7 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 			const params = await form(request);
 			const presented = params.get("refresh_token") ?? "";
 			refreshes.push(presented);
+			refreshResources.push(params.get("resource"));
 			// Slow enough that two processes refreshing at once overlap.
 			await new Promise((ok) => setTimeout(ok, 50));
 			if (params.get("grant_type") !== "refresh_token" || !liveRefreshTokens.delete(presented)) {
@@ -176,6 +181,7 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 		calls,
 		listCount: () => lists,
 		refreshes,
+		refreshResources,
 		issueRefreshToken,
 		registrations: () => registered,
 		tokenOutage: (on) => {
