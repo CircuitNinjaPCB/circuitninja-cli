@@ -1,0 +1,51 @@
+{
+	"generatedBy": "stdd",
+	"version": "0.13.0",
+	"files": {
+		".stdd/method.md": "sha256:c8b28a48ade7e8b5961f9527b2b3a9e737affe18399fc8fbc53d82803f9c543d",
+		".stdd/reference/commands.md": "sha256:d14c054515da71d570984e01185d34c454dae22870d31d4e3d905d104f39837c",
+		".stdd/reference/generated-state.md": "sha256:76903c27c159678a5e660e77b3ae41a261c43a09547df1efedd07601cbfba251",
+		".stdd/reference/integration.md": "sha256:24ad7f3844b9beeb32d0ce3c3dd6c6ba88efb14008ec0369bca27f27fffb4dcb",
+		".stdd/playbooks/brainstorming.md": "sha256:5eaaf70513d61119464143f8bd09f487b2fb53d5374b5cfbba78910729f89276",
+		".stdd/playbooks/debugging.md": "sha256:0b1ab316d6064ef9bd8293b044c0c0b059efe817b67eeed4cd942cf026525539",
+		".stdd/playbooks/delegate-slice.md": "sha256:bb63e493716a13944d62803f4efce11ecbb01ead9ba6e3c35a8d0b41fe04512f",
+		".stdd/playbooks/finish-change.md": "sha256:9b23220707affe2a00b2f61c87927fd2abc1009e8cc70fe24a77ddb1c3fbe4e3",
+		".stdd/playbooks/implement.md": "sha256:9aa23c9356e00f48fad0f9c9d8d2a7f0d2546722627e35cde5ea232bfe54ae6a",
+		".stdd/playbooks/investigation.md": "sha256:cc39ba83a5d6f2b92851d9019d21ff92bb8a724de6a4e5c724ba0e83d9783e40",
+		".stdd/playbooks/planning.md": "sha256:a9b50d8c7312256e8efce72e54af4a709de0184742a629a268f31f04ef4ac1e9",
+		".stdd/playbooks/pr-green.md": "sha256:d66bf88b95eda0cbff55b873931c4a3571e712292cda63cf814c92d3e1d28a61",
+		".stdd/playbooks/start-change.md": "sha256:358061a49e5ef4ba42b00b2482f3262d54af0c235a37a94ddd4717a479409097",
+		".stdd/playbooks/worktrees.md": "sha256:127096311bef388db273cdd67fda17fb2f5c1d0443bfb25068b74dc1a3eb0a36",
+		".claude/skills/stdd-brainstorming/SKILL.md": "sha256:5a063547c0659e3459356cdcd6db1276212771c31dd30882454cdfacccee06b6",
+		".claude/skills/stdd-debugging/SKILL.md": "sha256:14c3265f56d4e6ea376997043499b3ef335337aa272d1b06b8c43e70a09b7be3",
+		".claude/skills/stdd-delegate-slice/SKILL.md": "sha256:abcb6a4302e1c944203489efaaf45fead8d256977fcb49693122dcd49de61cd5",
+		".claude/skills/stdd-finish-change/SKILL.md": "sha256:b5752f45dfb18c5aa02d46efaf8a8e015a9113a23a588faaa1da3105ef2e0656",
+		".claude/skills/stdd-implement/SKILL.md": "sha256:801b447d6eed367a28e93864a985cec6f1ac506843f79aca91d4bcb0da32ad6e",
+		".claude/skills/stdd-investigation/SKILL.md": "sha256:b5de3517a245a643d6289c47818752fd1a18c396302ce425c1721a509db64e01",
+		".claude/skills/stdd-planning/SKILL.md": "sha256:5816253adc94516c8a0c8c29631158e1f624808febc6b27e7e252011fdb98168",
+		".claude/skills/stdd-pr-green/SKILL.md": "sha256:e56da263ff278a49c56cf24813accb6c7bac55968916849e6bda5c4e6083d1bc",
+		".claude/skills/stdd-start-change/SKILL.md": "sha256:26950f6e6f11333a3b01ae4587fb216551b6394e58a4aac58df915577aad2341",
+		".claude/skills/stdd-worktrees/SKILL.md": "sha256:9ffa027308997c0bb8a688d32de88c9386dcfce4f4669028a9b43d354d94c782",
+		".agents/skills/stdd-brainstorming/SKILL.md": "sha256:5a063547c0659e3459356cdcd6db1276212771c31dd30882454cdfacccee06b6",
+		".agents/skills/stdd-debugging/SKILL.md": "sha256:14c3265f56d4e6ea376997043499b3ef335337aa272d1b06b8c43e70a09b7be3",
+		".agents/skills/stdd-delegate-slice/SKILL.md": "sha256:abcb6a4302e1c944203489efaaf45fead8d256977fcb49693122dcd49de61cd5",
+		".agents/skills/stdd-finish-change/SKILL.md": "sha256:b5752f45dfb18c5aa02d46efaf8a8e015a9113a23a588faaa1da3105ef2e0656",
+		".agents/skills/stdd-implement/SKILL.md": "sha256:801b447d6eed367a28e93864a985cec6f1ac506843f79aca91d4bcb0da32ad6e",
+		".agents/skills/stdd-investigation/SKILL.md": "sha256:b5de3517a245a643d6289c47818752fd1a18c396302ce425c1721a509db64e01",
+		".agents/skills/stdd-planning/SKILL.md": "sha256:5816253adc94516c8a0c8c29631158e1f624808febc6b27e7e252011fdb98168",
+		".agents/skills/stdd-pr-green/SKILL.md": "sha256:e56da263ff278a49c56cf24813accb6c7bac55968916849e6bda5c4e6083d1bc",
+		".agents/skills/stdd-start-change/SKILL.md": "sha256:26950f6e6f11333a3b01ae4587fb216551b6394e58a4aac58df915577aad2341",
+		".agents/skills/stdd-worktrees/SKILL.md": "sha256:9ffa027308997c0bb8a688d32de88c9386dcfce4f4669028a9b43d354d94c782",
+		".stdd/AGENTS-snippet.md": "sha256:720497b753f12d9fc083efc9f639d990270965966f25179784b1aae34b7813b0"
+	},
+	"targets": {
+		"tools": [
+			"claude",
+			"codex"
+		],
+		"hooks": false,
+		"sessionHook": false,
+		"stopHook": false,
+		"claudeInstructions": "agents-md"
+	}
+}

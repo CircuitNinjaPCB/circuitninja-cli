@@ -1,0 +1,8 @@
+.stdd/ledger.jsonl
+.stdd/plan.md
+.stdd/worker.json
+.stdd/worker-deletions/
+node_modules/
+dist/
+*.tgz
+.env

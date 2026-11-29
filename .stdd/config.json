@@ -1,0 +1,44 @@
+{
+	"forbiddenArtifacts": [
+		"docs/**/plans/**",
+		"**/*.agent-plan.md",
+		"**/*.agent-spec.md"
+	],
+	"canonicalDocs": [
+		"docs/**/*.md"
+	],
+	"temporalPhrases": [
+		"previously",
+		"no longer",
+		"used to be",
+		"before this change"
+	],
+	"testGlobs": [
+		"**/*.test.*",
+		"**/*.spec.*",
+		"**/__tests__/**",
+		"**/test/**",
+		"**/tests/**",
+		"**/e2e/**",
+		"**/fixtures/**"
+	],
+	"readiness": {
+		"required": []
+	},
+	"contentRules": [],
+	"projectLog": {
+		"enabled": true
+	},
+	"capabilities": {
+		"subagents": true,
+		"crossCli": false,
+		"worktrees": true
+	},
+	"review": {
+		"via": "subagent",
+		"maxRounds": 0,
+		"preflight": [],
+		"briefExclude": [],
+		"guardHook": false
+	}
+}
