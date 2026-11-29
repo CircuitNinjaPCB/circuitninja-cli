@@ -6,11 +6,19 @@ payment page.
 
 > Status: pre-release. Nothing is published yet.
 
-```bash
-npx -y @circuitninja/cli +login
-npx -y @circuitninja/cli list
-npx -y @circuitninja/cli +upload board.zip
+Install on macOS or Linux with one command, no Node.js needed:
+
+```sh
+curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh
 ```
+
+```sh
+circuitninja +login
+circuitninja list
+circuitninja +upload board.zip
+```
+
+With Node.js 20 or later, `npx -y @circuitninja/cli` works too.
 
 The CLI builds its commands from the CircuitNinja MCP server at run time, so
 it always matches the deployed platform. See [docs/contract.md](docs/contract.md)

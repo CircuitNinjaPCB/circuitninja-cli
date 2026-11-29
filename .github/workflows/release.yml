@@ -1,0 +1,93 @@
+# Tests every pull request; on a tag v<version>, publishes the release the
+# install command reads. See docs/contract.md "Install".
+name: Release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUN_VERSION: 1.4.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: The tag names package.json's version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(jq -r .version package.json)"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, package.json $version" >&2; exit 1; }
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun scripts/release.ts --out dist/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/release
+          if-no-files-found: error
+
+  # Installs from the built release with its own install.sh, as a user would,
+  # on each platform the release serves.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, platform: linux-x64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { runner: macos-latest, platform: darwin-arm64 }
+          - { runner: macos-15-intel, platform: darwin-x64 }
+          - { runner: ubuntu-latest, platform: linux-x64-musl, container: "alpine:3" }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: release
+          path: release/latest/download
+      - name: Install with curl | sh and run
+        shell: sh
+        run: |
+          set -eu
+          if [ -f /etc/alpine-release ]; then apk add -q curl python3 libstdc++ libgcc; fi
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory release >/dev/null 2>&1 &
+          sleep 2
+          export HOME="$(mktemp -d)"
+          curl -fsSL http://127.0.0.1:8765/latest/download/install.sh | CIRCUITNINJA_DOWNLOAD_URL=http://127.0.0.1:8765 sh
+          "$HOME/.local/bin/cn-cli" --version --json
+          test -L "$HOME/.local/bin/cn-cli"
+          ls "$HOME/.local/bin"
+          # The installed binary is the one for this platform.
+          grep -q "circuitninja-${{ matrix.platform }}.tar.gz" release/latest/download/SHA256SUMS
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: release
+          path: release
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

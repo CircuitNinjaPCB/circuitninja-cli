@@ -15,6 +15,7 @@
 	"scripts": {
 		"build": "bun build src/main.ts --target=node --minify --outfile=dist/cli.js --banner='#!/usr/bin/env node'",
 		"dev": "bun src/main.ts",
+		"release": "bun scripts/release.ts",
 		"test": "bun test",
 		"typecheck": "tsc --noEmit"
 	},

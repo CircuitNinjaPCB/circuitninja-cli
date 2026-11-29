@@ -173,8 +173,50 @@ token already refreshed by another uses the new one.
 
 ## Install
 
-- npm: `npx -y @circuitninja/cli` or `npm i -g @circuitninja/cli`.
-- Standalone binaries (later): an install script places the binary in
-  `~/.local/bin` on macOS and Linux and in `%LOCALAPPDATA%` on Windows. No
-  `sudo` or administrator rights. The script prints the binary's full path,
-  because a PATH change does not reach the shell that ran it.
+The primary install is one command with no prerequisites besides `curl` or
+`wget`, `tar` and a SHA-256 tool, which every supported system has:
+
+```sh
+curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh
+```
+
+- The script installs a standalone binary: the CLI with its runtime built in,
+  so no Node.js, Bun or package manager is needed.
+- Platforms: Linux x64 and arm64 (glibc and musl), macOS x64 and arm64. On
+  Apple silicon a shell running under Rosetta still gets the arm64 binary.
+  Another platform exits non-zero and names it. The musl build needs the
+  system's C++ runtime, which Alpine adds with `apk add libstdc++ libgcc`.
+- It installs into `$CIRCUITNINJA_INSTALL_DIR`, default `~/.local/bin`, as
+  `circuitninja` with `cn-cli` as a symbolic link to it. No `sudo`: a
+  directory the user cannot write fails with a message that names it.
+- `CIRCUITNINJA_VERSION=1.2.3` installs that release; the default is the
+  latest. Running the script again replaces the binary in place; this is how
+  the CLI is upgraded.
+- Each archive is checked against the release's `SHA256SUMS` before anything
+  is installed. A mismatch, a failed download or a missing SHA-256 tool exits
+  non-zero and leaves the previous install untouched.
+- The new binary runs once (`--version`) before it replaces anything; one that
+  does not start on this machine is not installed, and the script says why
+  when it knows, such as the missing C++ runtime on musl.
+- The script prints the binary's full path, and when the directory is not on
+  `PATH`, the line that adds it, because a PATH change does not reach the
+  shell that ran the script.
+- `CIRCUITNINJA_DOWNLOAD_URL` replaces the release address
+  (`https://github.com/CircuitNinjaPCB/circuitninja-cli/releases`), for
+  mirrors and tests. Archives are read from `<url>/latest/download/` or
+  `<url>/download/v<version>/`.
+
+Release assets, all from one tag `v<version>` that equals `package.json`'s
+version:
+
+- `circuitninja-<os>-<arch>[-musl].tar.gz`, each holding one `circuitninja`
+  binary; `<os>` is `linux` or `darwin`, `<arch>` is `x64` or `arm64`.
+- `SHA256SUMS`, in the format `sha256sum` reads.
+- `install.sh`, so the install command and the binaries come from the same
+  release.
+
+Also available:
+
+- npm, for systems with Node.js 20 or later: `npx -y @circuitninja/cli` or
+  `npm i -g @circuitninja/cli`.
+- Windows: an install script for PowerShell comes later.
