@@ -1,24 +1,88 @@
-# circuitninja
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-white.svg">
+    <img src="docs/assets/logo.svg" alt="CircuitNinja" width="300">
+  </picture>
+</p>
 
-Command-line access to [CircuitNinja](https://circuitninja.com) for people and
-AI agents: upload a board, get a price, place an order, and hand over the
-payment page.
+<p align="center">
+  <b>Order printed circuit boards from your terminal or your AI agent.</b><br>
+  Price a board, place the order, upload the Gerber archive, get the payment page.
+</p>
 
-> Status: pre-release. Nothing is published yet.
+<p align="center">
+  <a href="https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/CircuitNinjaPCB/circuitninja-cli?style=flat-square&color=472e76"></a>
+  <a href="https://github.com/CircuitNinjaPCB/circuitninja-cli/actions/workflows/release.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/CircuitNinjaPCB/circuitninja-cli/release.yml?branch=main&style=flat-square&label=CI&color=472e76"></a>
+  <img alt="Platforms: macOS, Linux" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Linux-472e76?style=flat-square">
+</p>
 
-Install on macOS or Linux with one command, no Node.js needed:
+<p align="center">
+  <img src="docs/assets/demo.svg" alt="A terminal session: circuitninja signs in, prices a two-layer board at 2255 CZK and prints the order's payment page." width="780">
+</p>
+
+## Install
 
 ```sh
 curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh
 ```
 
+A single binary for macOS and Linux, x64 and arm64; no Node.js needed. Run the
+same command again to upgrade. Options: [Install](docs/contract.md#install).
+
+## Quick start
+
 ```sh
+# Sign in once, in the browser
 circuitninja +login
+
+# Every tool the platform offers, and one tool's flags
 circuitninja list
+circuitninja get_price_quote --help
+
+# Upload a Gerber archive straight from disk, then get the payment page
 circuitninja +upload board.zip --order D0000B7
 circuitninja +pay O000079
 ```
 
-The CLI builds its commands from the CircuitNinja MCP server at run time, so
-it always matches the deployed platform. See [docs/contract.md](docs/contract.md)
-for commands, arguments, output, exit codes and sign-in.
+Commands are built from the platform at run time, so a tool CircuitNinja adds
+is a command here without an update. Hand-written commands start with `+`.
+
+## For agents
+
+The CLI is made to be called by an agent as well as typed by a person.
+
+- **JSON by default off a terminal.** Results go to stdout; an error is one
+  object on stderr: `{ "code", "message", "retryable" }`.
+- **Never prompts.** A missing input is an error that names the flag to pass.
+- **Safe to retry.** A failure that may have acted is never `retryable`: check
+  the state with a reading tool first.
+- **Files stay out of context.** `+upload` reads the archive from disk; the
+  agent never handles its bytes.
+- **`--dry-run`** checks a call against the tool's schema without sending it.
+- **A skill from the live tools.** `circuitninja help --skill` prints a
+  `SKILL.md` with every tool, its flags and the exit codes.
+
+```sh
+mkdir -p ~/.claude/skills/circuitninja
+circuitninja help --skill > ~/.claude/skills/circuitninja/SKILL.md
+```
+
+For CI and sandboxes, set `CIRCUITNINJA_TOKEN` instead of signing in.
+
+| Exit | Meaning |
+| :-- | :-- |
+| `0` | Success |
+| `1` | The platform refused: read the message, it says what to change |
+| `2` | Invalid usage or input |
+| `3` | Not signed in, or the sign-in was refused |
+| `4` | Network or server failure; `retryable` says whether to try again |
+| `5` | The CLI is too old for the platform; the message names the update |
+
+## Documentation
+
+[docs/contract.md](docs/contract.md) is the full reference: commands,
+arguments, output, sign-in, tokens, upload and pay, environments, install.
+
+## License
+
+[MIT](LICENSE)
