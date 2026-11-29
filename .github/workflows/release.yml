@@ -42,7 +42,9 @@ jobs:
           if-no-files-found: error
 
   # Installs from the built release with its own install.sh, as a user would,
-  # on each platform the release serves.
+  # on each platform the release serves, and checks the platform's binary
+  # is the one installed. The baseline builds need a processor without AVX2,
+  # which hosted runners do not have.
   smoke:
     needs: build
     strategy:
@@ -53,28 +55,25 @@ jobs:
           - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
           - { runner: macos-latest, platform: darwin-arm64 }
           - { runner: macos-15-intel, platform: darwin-x64 }
-          - { runner: ubuntu-latest, platform: linux-x64-musl, container: "alpine:3" }
+          - { runner: ubuntu-latest, platform: linux-x64-musl, alpine: true }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, alpine: true }
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with:
           name: release
           path: release/latest/download
       - name: Install with curl | sh and run
-        shell: sh
-        run: |
-          set -eu
-          if [ -f /etc/alpine-release ]; then apk add -q curl python3 libstdc++ libgcc; fi
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory release >/dev/null 2>&1 &
-          sleep 2
-          export HOME="$(mktemp -d)"
-          curl -fsSL http://127.0.0.1:8765/latest/download/install.sh | CIRCUITNINJA_DOWNLOAD_URL=http://127.0.0.1:8765 sh
-          "$HOME/.local/bin/cn-cli" --version --json
-          test -L "$HOME/.local/bin/cn-cli"
-          ls "$HOME/.local/bin"
-          # The installed binary is the one for this platform.
-          grep -q "circuitninja-${{ matrix.platform }}.tar.gz" release/latest/download/SHA256SUMS
+        if: ${{ !matrix.alpine }}
+        run: sh scripts/smoke-install.sh release ${{ matrix.platform }}
+      # JavaScript actions do not run inside an Alpine container on arm64, so
+      # the container is started here instead of as the job's container.
+      - name: Install with curl | sh and run, in Alpine
+        if: ${{ matrix.alpine }}
+        run: >
+          docker run --rm --network host -v "$PWD:/work" -w /work alpine:3
+          sh -c 'apk add -q curl python3 libstdc++ libgcc && sh scripts/smoke-install.sh release ${{ matrix.platform }}'
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

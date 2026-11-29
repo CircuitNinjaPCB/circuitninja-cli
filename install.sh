@@ -31,28 +31,29 @@ main() {
 	esac
 
 	work="$(mktemp -d)"
-	trap 'rm -rf "$work"' EXIT INT TERM
+	staged=""
+	trap 'cleanup' EXIT
+	trap 'cleanup; exit 130' INT
+	trap 'cleanup; exit 143' TERM
 
 	download "$base/$asset" "$work/$asset"
 	download "$base/SHA256SUMS" "$work/SHA256SUMS"
 	verify "$work" "$asset"
 	tar -xzf "$work/$asset" -C "$work" "$NAME" || fail "$asset does not hold $NAME"
-	# Run once before replacing anything: a binary that cannot start here
-	# must not take the place of one that can.
-	if ! "$work/$NAME" --version >"$work/check" 2>&1; then
-		case "$asset" in
-		*-musl.tar.gz) fail "the CLI does not start here; on Alpine it needs the C++ runtime: apk add libstdc++ libgcc. Nothing was installed." ;;
-		*) fail "the CLI does not start on this machine: $(head -c 300 "$work/check"). Nothing was installed." ;;
-		esac
-	fi
 
 	mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ] ||
 		fail "cannot write to $INSTALL_DIR. Choose a directory you own with CIRCUITNINJA_INSTALL_DIR=<dir>."
-	# Copied next to the target, then renamed over it: a running or previous
-	# binary is never left half-written.
-	cp "$work/$NAME" "$INSTALL_DIR/.$NAME.new"
-	chmod 755 "$INSTALL_DIR/.$NAME.new"
-	mv -f "$INSTALL_DIR/.$NAME.new" "$INSTALL_DIR/$NAME"
+	INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd)"
+	# Staged beside the target, where it must be able to run anyway (a /tmp
+	# mounted noexec does not matter), and run once there: only a binary that
+	# starts replaces the previous one, by rename, so neither is left
+	# half-written.
+	staged="$INSTALL_DIR/.$NAME.new"
+	cp "$work/$NAME" "$staged"
+	chmod 755 "$staged"
+	check "$staged" "$asset"
+	mv -f "$staged" "$INSTALL_DIR/$NAME"
+	staged=""
 	ln -sf "$NAME" "$INSTALL_DIR/$ALIAS"
 
 	echo "Installed $INSTALL_DIR/$NAME (also as $ALIAS)."
@@ -66,6 +67,27 @@ main() {
 	echo "Next: $NAME +login"
 }
 
+cleanup() {
+	rm -rf "$work"
+	if [ -n "$staged" ]; then rm -f "$staged"; fi
+}
+
+# Runs the new binary once; says why when it cannot start here.
+check() {
+	status=0
+	"$1" --version >"$work/check" 2>&1 || status=$?
+	[ "$status" -eq 0 ] && return 0
+	if [ "$status" -gt 128 ]; then
+		fail "the CLI stopped at start (signal $((status - 128))): this build does not run on this processor. Nothing was installed."
+	fi
+	if grep -qE "Error loading shared library|Error relocating" "$work/check"; then
+		case "$2" in
+		*-musl*) fail "the CLI needs the C++ runtime here; on Alpine: apk add libstdc++ libgcc. Nothing was installed." ;;
+		esac
+	fi
+	fail "the CLI does not start on this machine: $(head -c 300 "$work/check"). Nothing was installed."
+}
+
 platform() {
 	system="$(uname -s)"
 	machine="$(uname -m)"
@@ -76,20 +98,36 @@ platform() {
 	esac
 	case "$system" in
 	Linux)
-		if is_musl; then echo "linux-$arch-musl"; else echo "linux-$arch"; fi
+		libc=""
+		if is_musl; then libc=-musl; fi
+		echo "linux-$arch$libc$(baseline Linux "$arch")"
 		;;
 	Darwin)
 		# A shell under Rosetta reports x86_64 on Apple silicon.
 		if [ "$arch" = x64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
 			arch=arm64
 		fi
-		echo "darwin-$arch"
+		echo "darwin-$arch$(baseline Darwin "$arch")"
 		;;
 	*) fail "no build for $system. See https://github.com/CircuitNinjaPCB/circuitninja-cli for other ways to install." ;;
 	esac
 }
 
+# "-baseline" for an x64 processor without AVX2, which the default build needs.
+baseline() {
+	[ "$2" = x64 ] || return 0
+	case "$1" in
+	Linux) grep -q avx2 /proc/cpuinfo 2>/dev/null && return 0 ;;
+	Darwin) sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -q AVX2 && return 0 ;;
+	esac
+	echo -baseline
+}
+
+# musl only when the C library is musl: a glibc system may carry musl's
+# loader too.
 is_musl() {
+	getconf GNU_LIBC_VERSION >/dev/null 2>&1 && return 1
+	ldd --version 2>&1 | grep -qiE "gnu libc|glibc" && return 1
 	ldd --version 2>&1 | grep -qi musl && return 0
 	for loader in /lib/ld-musl-*; do
 		[ -e "$loader" ] && return 0
@@ -117,7 +155,7 @@ verify() {
 	else
 		fail "no SHA-256 tool (sha256sum or shasum) to check the download"
 	fi
-	[ "$actual" = "$expected" ] || fail "checksum mismatch for $2: the download is damaged or was altered. Nothing was installed."
+	[ "$actual" = "$expected" ] || fail "checksum mismatch for $2: the download is damaged. Nothing was installed."
 }
 
 main
