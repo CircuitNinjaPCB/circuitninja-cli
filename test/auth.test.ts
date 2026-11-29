@@ -7,7 +7,7 @@ import { CredentialStore } from "../src/store";
 import { resolveTarget } from "../src/target";
 import { startPlatform } from "./platform";
 
-import { login, startLoopbackReceiver } from "../src/auth";
+import { CliOAuthProvider, login, startLoopbackReceiver } from "../src/auth";
 
 test("the loopback receiver resolves with the code of a matching redirect", async () => {
 	const receiver = await startLoopbackReceiver("state-1");
@@ -76,6 +76,29 @@ test("a +login that does not finish keeps the previous sign-in", async () => {
 		expect((await store.get(target.key)).tokens).toEqual(previous);
 	} finally {
 		await platform.close();
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("during +login a refused client is forgotten, and the previous tokens stay", async () => {
+	const home = await mkdtemp(join(tmpdir(), "circuitninja-auth-"));
+	try {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: home });
+		const target = resolveTarget(undefined, { CIRCUITNINJA_URL: "http://127.0.0.1:9" });
+		const tokens = { access_token: "kept", token_type: "Bearer" };
+		await store.update(target.key, () => ({ client: { client_id: "dead" }, tokens }));
+		const provider = new CliOAuthProvider({
+			store,
+			target,
+			interactive: { redirectUrl: "http://127.0.0.1:1/callback", state: "s", onAuthorizationUrl: () => {} },
+		});
+		await provider.invalidateCredentials("client");
+		expect(await store.get(target.key)).toEqual({ tokens });
+		await store.update(target.key, (current) => ({ ...current, client: { client_id: "dead" } }));
+		await provider.invalidateCredentials("all");
+		await provider.invalidateCredentials("tokens");
+		expect(await store.get(target.key)).toEqual({ tokens });
+	} finally {
 		await rm(home, { recursive: true, force: true });
 	}
 });

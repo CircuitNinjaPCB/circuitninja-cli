@@ -2,6 +2,7 @@
  * Credentials and caches on disk. Credentials live in one file readable by the
  * user only (mode 0600); see docs/contract.md "Tokens".
  */
+import { randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -52,6 +53,20 @@ const LOCK_STALE_MS = 30_000;
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
+/** Whether the process that wrote a lock (`<pid> <nonce>`) is still running. */
+function ownerAlive(content: string): boolean {
+	const pid = Number(content.split(" ")[0]);
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+const readLock = (path: string) => readFile(path, "utf8").catch(() => undefined);
+
 /** Writes through a temporary file so a crash never leaves half a file. */
 async function writePrivateJson(path: string, value: unknown): Promise<void> {
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -92,17 +107,24 @@ export class CredentialStore {
 	async withLock<T>(work: () => Promise<T>): Promise<T> {
 		if (this.held) return work();
 		const lockPath = `${this.path}.lock`;
+		const mine = `${process.pid} ${randomBytes(8).toString("hex")}`;
 		await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
 		const deadline = Date.now() + LOCK_WAIT_MS;
 		for (;;) {
 			try {
-				await (await open(lockPath, "wx", 0o600)).close();
+				const handle = await open(lockPath, "wx", 0o600);
+				await handle.writeFile(mine);
+				await handle.close();
 				break;
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				const theirs = await readLock(lockPath);
 				const age = Date.now() - ((await stat(lockPath).catch(() => undefined))?.mtimeMs ?? Date.now());
-				if (age > LOCK_STALE_MS) {
-					await rm(lockPath, { force: true });
+				// An empty lock is one being written right now, unless it has sat for long.
+				const abandoned = theirs ? !ownerAlive(theirs) : age > LOCK_STALE_MS;
+				if (abandoned || age > LOCK_STALE_MS) {
+					// Take it over only if it is still the lock judged abandoned.
+					if ((await readLock(lockPath)) === theirs) await rm(lockPath, { force: true });
 					continue;
 				}
 				if (Date.now() > deadline) {
@@ -121,7 +143,8 @@ export class CredentialStore {
 			return await work();
 		} finally {
 			this.held = false;
-			await rm(lockPath, { force: true });
+			// Remove the lock only while it is still this process's own.
+			if ((await readLock(lockPath)) === mine) await rm(lockPath, { force: true });
 		}
 	}
 

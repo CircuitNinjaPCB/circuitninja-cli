@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -252,6 +252,39 @@ describe("a stored sign-in", () => {
 		expect(platform.refreshes).toEqual([refresh]);
 	});
 
+	test("refused with 401 in two commands at once is refreshed once, and both succeed", async () => {
+		const refresh = platform.issueRefreshToken();
+		await storeSignIn(refresh);
+		const [first, second] = await Promise.all([run(["list"], { token: null }), run(["list"], { token: null })]);
+		expect([first?.code, second?.code]).toEqual([ExitCode.OK, ExitCode.OK]);
+		expect(platform.refreshes).toEqual([refresh]);
+		expect((await storeFor().get(platformKey())).tokens?.access_token).not.toBe("stale");
+	});
+
+	test("whose refresh meets an outage exits 4, retryable, and keeps the sign-in", async () => {
+		const refresh = platform.issueRefreshToken();
+		await storeSignIn(refresh, 0);
+		platform.tokenOutage(true);
+		try {
+			const result = await run(["list"], { token: null });
+			expect(result.code).toBe(ExitCode.UNAVAILABLE);
+			expect(JSON.parse(result.stderr).retryable).toBe(true);
+			expect((await storeFor().get(platformKey())).tokens?.refresh_token).toBe(refresh);
+		} finally {
+			platform.tokenOutage(false);
+		}
+	});
+
+	test("is not held up by a lock its dead owner left behind", async () => {
+		const refresh = platform.issueRefreshToken();
+		await storeSignIn(refresh, 0);
+		await writeFile(`${storeFor().path}.lock`, "2147483646 left-behind");
+		const started = Date.now();
+		const result = await run(["list"], { token: null });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(Date.now() - started).toBeLessThan(3000);
+	});
+
 	test("is refreshed once when two commands start together", async () => {
 		const refresh = platform.issueRefreshToken();
 		await storeSignIn(refresh, 0);
@@ -260,11 +293,13 @@ describe("a stored sign-in", () => {
 		expect(platform.refreshes).toEqual([refresh]);
 	});
 
-	test("whose refresh the server refuses asks to sign in again, exit 3", async () => {
+	test("whose refresh the server refuses asks to sign in again, exit 3, and registers nothing", async () => {
+		const before = platform.registrations();
 		await storeSignIn("refresh-never-issued", 0);
 		const result = await run(["list"], { token: null });
 		expect(result.code).toBe(ExitCode.AUTH);
 		expect(JSON.parse(result.stderr).message).toContain("+login");
+		expect(platform.registrations()).toBe(before);
 	});
 
 	test("in a damaged credentials file asks to sign in again without echoing the file", async () => {
@@ -327,4 +362,26 @@ test("+login with no browser on this machine stops at once and names the ways in
 	const error = JSON.parse(result.stderr);
 	expect(error.code).toBe("NO_BROWSER");
 	expect(error.message).toContain("--no-browser");
+});
+
+test("checking a schema with formats prints nothing beside the result", async () => {
+	const warn = spyOn(console, "warn");
+	const error = spyOn(console, "error");
+	const log = spyOn(console, "log");
+	try {
+		const result = await run([
+			"get_price_quote",
+			"--quantity",
+			"1",
+			"--project-id",
+			"01936f2e-7a00-7000-8000-000000000000",
+		]);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(result.stderr).toBe("");
+		expect([...warn.mock.calls, ...error.mock.calls, ...log.mock.calls]).toEqual([]);
+	} finally {
+		warn.mockRestore();
+		error.mockRestore();
+		log.mockRestore();
+	}
 });

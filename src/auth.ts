@@ -1,22 +1,33 @@
 /**
  * Sign-in with the platform's OAuth 2.1 server: dynamic client registration,
- * authorization code with PKCE, a loopback redirect, refresh. See
+ * authorization code with PKCE, a loopback redirect; and refresh. See
  * docs/contract.md "Sign-In" and "Tokens".
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import {
+	auth,
+	discoverOAuthServerInfo,
+	type OAuthClientProvider,
+	refreshAuthorization,
+} from "@modelcontextprotocol/sdk/client/auth.js";
+import {
+	InvalidClientError,
+	InvalidGrantError,
+	OAuthError,
+	UnauthorizedClientError,
+} from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type {
 	OAuthClientInformationMixed,
 	OAuthClientMetadata,
 	OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 
-import { notSignedIn } from "./errors";
-import type { CredentialStore } from "./store";
+import { CliError, ErrorKind, notSignedIn } from "./errors";
+import type { Credentials, CredentialStore } from "./store";
 import type { Target } from "./target";
 
 /** `offline_access` brings the refresh token that keeps a sign-in alive past the hour. */
@@ -24,33 +35,33 @@ export const SCOPE = "ordering offline_access";
 export const CLIENT_NAME = "CircuitNinja CLI";
 const CALLBACK_PATH = "/callback";
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
-/**
- * The SDK refreshes only for a provider that has a redirect URL; outside
- * +login nothing listens, so any browser step fails as "not signed in".
- */
-const IDLE_REDIRECT_URL = `http://127.0.0.1${CALLBACK_PATH}`;
 /** Refresh this long before the access token expires, so a call never starts with a dying token. */
 export const REFRESH_MARGIN_MS = 60 * 1000;
+/** A refresh gives up well before another process may take the lock over (LOCK_STALE_MS). */
+const REFRESH_TIMEOUT_MS = 20 * 1000;
 
 type ProviderOptions = {
 	store: CredentialStore;
 	target: Target;
-	/** Set during +login only. Without it, a sign-in that needs the browser fails as "not signed in". */
-	interactive?: {
+	interactive: {
 		redirectUrl: string;
 		state: string;
 		onAuthorizationUrl: (url: URL) => void | Promise<void>;
 	};
 };
 
-/** Keeps the client registration and tokens in the credential store. */
+/**
+ * The SDK's view of one +login: registers the client when needed, sends the
+ * user to the browser, and stores the new tokens. Refresh never goes through
+ * the SDK; see refreshSignIn.
+ */
 export class CliOAuthProvider implements OAuthClientProvider {
 	private verifier: string | undefined;
 
 	constructor(private readonly options: ProviderOptions) {}
 
 	get redirectUrl(): string {
-		return this.options.interactive?.redirectUrl ?? IDLE_REDIRECT_URL;
+		return this.options.interactive.redirectUrl;
 	}
 
 	get clientMetadata(): OAuthClientMetadata {
@@ -65,7 +76,6 @@ export class CliOAuthProvider implements OAuthClientProvider {
 	}
 
 	state(): string {
-		if (!this.options.interactive) throw notSignedIn();
 		return this.options.interactive.state;
 	}
 
@@ -74,24 +84,23 @@ export class CliOAuthProvider implements OAuthClientProvider {
 	}
 
 	async saveClientInformation(client: OAuthClientInformationMixed): Promise<void> {
-		// Registering again happens only on the way to the browser.
-		if (!this.options.interactive) throw notSignedIn("Your sign-in has expired. Run `circuitninja +login`.");
 		await this.options.store.update(this.options.target.key, (current) => ({ ...current, client }));
 	}
 
-	/** During +login the stored tokens are ignored, and kept until the new ones arrive. */
-	async tokens(): Promise<OAuthTokens | undefined> {
-		if (this.options.interactive) return undefined;
-		return (await this.options.store.get(this.options.target.key)).tokens;
+	/** The stored tokens are ignored, and kept until the new ones arrive. */
+	tokens(): undefined {
+		return undefined;
 	}
 
 	async saveTokens(tokens: OAuthTokens): Promise<void> {
-		const expiresAt = tokens.expires_in === undefined ? undefined : Date.now() + tokens.expires_in * 1000;
-		await this.options.store.update(this.options.target.key, (current) => ({ ...current, tokens, expiresAt }));
+		await this.options.store.update(this.options.target.key, (current) => ({
+			...current,
+			tokens,
+			expiresAt: expiryOf(tokens),
+		}));
 	}
 
 	async redirectToAuthorization(url: URL): Promise<void> {
-		if (!this.options.interactive) throw notSignedIn("Your sign-in has expired. Run `circuitninja +login`.");
 		await this.options.interactive.onAuthorizationUrl(url);
 	}
 
@@ -104,16 +113,20 @@ export class CliOAuthProvider implements OAuthClientProvider {
 		return this.verifier;
 	}
 
+	/**
+	 * A refused client is forgotten, so the next attempt registers again; the
+	 * previous tokens stay until new ones arrive.
+	 */
 	async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
-		const key = this.options.target.key;
-		// A failed +login leaves the previous sign-in as it was.
-		if (this.options.interactive && scope !== "verifier") return;
-		if (scope === "all") await this.options.store.forget(key);
-		if (scope === "client") await this.options.store.update(key, ({ tokens }) => ({ tokens }));
-		if (scope === "tokens") await this.options.store.update(key, ({ client }) => ({ client }));
-		if (scope === "verifier") this.verifier = undefined;
+		if (scope === "all" || scope === "client") {
+			await this.options.store.update(this.options.target.key, ({ client: _dropped, ...rest }) => rest);
+		}
+		if (scope === "all" || scope === "verifier") this.verifier = undefined;
 	}
 }
+
+const expiryOf = (tokens: OAuthTokens, now = Date.now()) =>
+	tokens.expires_in === undefined ? undefined : now + tokens.expires_in * 1000;
 
 const CALLBACK_PAGE = (title: string, body: string) =>
 	`<!doctype html><meta charset="utf-8"><title>${title}</title>` +
@@ -229,21 +242,65 @@ export function authFailure(error: unknown): unknown {
 	return error;
 }
 
+const SIGN_IN_AGAIN = "Your sign-in has expired. Run `circuitninja +login`.";
+
+const timedFetch: FetchLike = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
+
+/** Refusals that mean the refresh token or the client is gone for good. */
+const isFinalRefusal = (error: unknown) =>
+	error instanceof InvalidGrantError || error instanceof InvalidClientError || error instanceof UnauthorizedClientError;
+
 /**
- * Refreshes a stored sign-in that has expired or is about to, holding the
- * credentials lock so concurrent commands spend the refresh token once.
+ * Returns an access token that is not known to be expired or refused,
+ * refreshing the stored sign-in when needed. All refreshes run here, under the
+ * credentials lock, so commands started together spend the single-use refresh
+ * token once.
+ *
+ * @param refused the access token the server just answered 401 to, if any.
  */
-export async function refreshIfDue(store: CredentialStore, target: Target, now = Date.now()): Promise<void> {
-	const due = (expiresAt: number | undefined) => expiresAt !== undefined && expiresAt - REFRESH_MARGIN_MS <= now;
-	if (!due((await store.get(target.key)).expiresAt)) return;
-	await store.withLock(async () => {
+export async function refreshSignIn(
+	store: CredentialStore,
+	target: Target,
+	refused?: string,
+	now: () => number = Date.now
+): Promise<string> {
+	const due = (credentials: Credentials) =>
+		refused !== undefined
+			? credentials.tokens?.access_token === refused
+			: credentials.expiresAt !== undefined && credentials.expiresAt - REFRESH_MARGIN_MS <= now();
+
+	const before = await store.get(target.key);
+	if (!before.tokens) throw notSignedIn();
+	if (!due(before)) return before.tokens.access_token;
+
+	return store.withLock(async () => {
 		const current = await store.get(target.key);
-		if (!due(current.expiresAt)) return;
-		if (!current.tokens?.refresh_token) throw notSignedIn("Your sign-in has expired. Run `circuitninja +login`.");
+		if (!current.tokens) throw notSignedIn();
+		// Another command refreshed while this one waited for the lock.
+		if (!due(current)) return current.tokens.access_token;
+		const refreshToken = current.tokens.refresh_token;
+		if (!refreshToken || !current.client) throw notSignedIn(SIGN_IN_AGAIN);
+
+		let tokens: OAuthTokens;
 		try {
-			await auth(new CliOAuthProvider({ store, target }), { serverUrl: target.mcpUrl, scope: SCOPE });
+			const server = await discoverOAuthServerInfo(target.mcpUrl, { fetchFn: timedFetch });
+			const resource = server.resourceMetadata?.resource;
+			tokens = await refreshAuthorization(server.authorizationServerUrl, {
+				metadata: server.authorizationServerMetadata,
+				clientInformation: current.client,
+				refreshToken,
+				resource: resource ? new URL(resource) : undefined,
+				fetchFn: timedFetch,
+			});
 		} catch (error) {
-			throw authFailure(error);
+			if (isFinalRefusal(error)) {
+				await store.update(target.key, ({ tokens: _spent, expiresAt: _expiry, ...rest }) => rest);
+				throw notSignedIn(SIGN_IN_AGAIN);
+			}
+			const reason = error instanceof Error ? printable(error.message) : String(error);
+			throw new CliError(ErrorKind.UNAVAILABLE, "REFRESH_FAILED", `Cannot refresh the sign-in now: ${reason}`, true);
 		}
+		await store.update(target.key, (stored) => ({ ...stored, tokens, expiresAt: expiryOf(tokens, now()) }));
+		return tokens.access_token;
 	});
 }

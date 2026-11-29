@@ -9,7 +9,9 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import packageJson from "../package.json";
 import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
-import { CliOAuthProvider, printable, refreshIfDue } from "./auth";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+
+import { printable, refreshSignIn } from "./auth";
 import { CliError, ErrorKind, notSignedIn, usage } from "./errors";
 import { cacheDir, type CredentialStore, readCache, writeCache } from "./store";
 import type { Target } from "./target";
@@ -63,17 +65,32 @@ export class Connection {
 	) {}
 
 	static async open(options: ConnectOptions): Promise<Connection> {
-		const token = options.environ.CIRCUITNINJA_TOKEN;
-		if (!token) {
-			if (!(await options.store.get(options.target.key)).tokens) throw notSignedIn();
-			await refreshIfDue(options.store, options.target, (options.now ?? Date.now)()).catch((error) => {
-				throw connectionFailure(error, options.target.mcpUrl);
-			});
+		const fixed = options.environ.CIRCUITNINJA_TOKEN;
+		const { store, target } = options;
+		const now = options.now ?? Date.now;
+		let token: string;
+		try {
+			token = fixed ?? (await refreshSignIn(store, target, undefined, now));
+		} catch (error) {
+			throw connectionFailure(error, target.mcpUrl);
 		}
 
-		const transport = new StreamableHTTPClientTransport(options.target.mcpUrl, token
-			? { requestInit: { headers: { Authorization: `Bearer ${token}` } } }
-			: { authProvider: new CliOAuthProvider({ store: options.store, target: options.target }) });
+		// Every request carries the current token. A stored sign-in answered 401
+		// is refreshed once, through refreshSignIn and its lock, and the request
+		// sent again; the SDK never refreshes on its own.
+		const authorized: FetchLike = async (url, init) => {
+			const send = (bearer: string) => {
+				const headers = new Headers(init?.headers);
+				headers.set("Authorization", `Bearer ${bearer}`);
+				return fetch(url, { ...init, headers });
+			};
+			const response = await send(token);
+			if (response.status !== 401 || fixed) return response;
+			token = await refreshSignIn(store, target, token, now);
+			return send(token);
+		};
+
+		const transport = new StreamableHTTPClientTransport(target.mcpUrl, { fetch: authorized });
 		const client = new Client({ name: "circuitninja-cli", version: CLI_VERSION });
 		try {
 			await client.connect(transport);

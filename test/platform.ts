@@ -20,6 +20,10 @@ export type Platform = {
 	refreshes: string[];
 	/** Issues a refresh token the token endpoint accepts once. */
 	issueRefreshToken: () => string;
+	/** Client registrations received. */
+	registrations: () => number;
+	/** Makes the token endpoint answer 503, as during an outage. */
+	tokenOutage: (on: boolean) => void;
 	close: () => Promise<void>;
 };
 
@@ -38,6 +42,7 @@ function buildServer(calls: Platform["calls"], version: string): McpServer {
 				express: z.boolean().optional(),
 				tags: z.array(z.string()).optional(),
 				kinds: z.array(z.enum(["smd", "tht"])).nullish(),
+				project_id: z.uuid().optional(),
 			},
 			outputSchema: { total: z.number(), currency: z.string() },
 		},
@@ -89,6 +94,8 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 	const accessTokens = new Set([TOKEN]);
 	let issued = 0;
 	let lists = 0;
+	let registered = 0;
+	let outage = false;
 	let origin = "";
 	const issueRefreshToken = () => {
 		const token = `refresh-${++issued}`;
@@ -113,10 +120,12 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 			});
 		}
 		if (path === "/register") {
+			registered++;
 			const metadata = (await body(request)) as Record<string, unknown>;
 			return json(response, 201, { ...metadata, client_id: "test-client" });
 		}
 		if (path === "/token") {
+			if (outage) return json(response, 503, { error: "temporarily_unavailable" });
 			const params = await form(request);
 			const presented = params.get("refresh_token") ?? "";
 			refreshes.push(presented);
@@ -168,6 +177,10 @@ export async function startPlatform(options: { version?: string } = {}): Promise
 		listCount: () => lists,
 		refreshes,
 		issueRefreshToken,
+		registrations: () => registered,
+		tokenOutage: (on) => {
+			outage = on;
+		},
 		close: () => new Promise((ok) => http.close(() => ok())),
 	};
 }

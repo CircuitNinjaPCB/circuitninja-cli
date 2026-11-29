@@ -207,7 +207,8 @@ export async function toolArguments(
 	return args;
 }
 
-const ajv = new Ajv({ allErrors: true, strict: false });
+// Unknown formats (uuid, date-time) are skipped without a word: stderr carries errors only.
+const ajv = new Ajv({ allErrors: true, strict: false, logger: false });
 
 const fieldOf = (error: ErrorObject) => {
 	const field = error.instancePath.split("/").filter(Boolean)[0];
