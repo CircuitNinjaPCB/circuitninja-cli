@@ -58,6 +58,8 @@ jobs:
           - { runner: macos-15-intel, platform: darwin-x64 }
           - { runner: ubuntu-latest, platform: linux-x64-musl, alpine: true }
           - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, alpine: true }
+          - { runner: windows-latest, platform: windows-x64, windows: true }
+          - { runner: windows-11-arm, platform: windows-arm64, windows: true }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,7 +70,7 @@ jobs:
           name: release
           path: release/latest/download
       - name: Install with curl | sh and run
-        if: ${{ !matrix.alpine }}
+        if: ${{ !matrix.alpine && !matrix.windows }}
         run: sh scripts/smoke-install.sh release ${{ matrix.platform }}
       # JavaScript actions do not run inside an Alpine container on arm64, so
       # the container is started here instead of as the job's container.
@@ -77,6 +79,16 @@ jobs:
         run: >
           docker run --rm --network host -v "$PWD:/work" -w /work alpine:3
           sh -c 'apk add -q curl python3 libstdc++ libgcc && sh scripts/smoke-install.sh release ${{ matrix.platform }}'
+
+      - name: Install with irm | iex and run
+        if: ${{ matrix.windows }}
+        shell: pwsh
+        run: ./scripts/smoke-install.ps1 release ${{ matrix.platform }}
+      # Windows PowerShell 5.1 is what most Windows users run the installer in.
+      - name: Install with irm | iex in Windows PowerShell 5.1
+        if: ${{ matrix.windows }}
+        shell: powershell
+        run: ./scripts/smoke-install.ps1 release ${{ matrix.platform }}
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -172,7 +172,10 @@ The CLI looks for a token in this order and uses the first it finds:
 1. `CIRCUITNINJA_TOKEN` environment variable.
 2. `$XDG_CONFIG_HOME/circuitninja/credentials.json` (default
    `~/.config/circuitninja/credentials.json`), mode `0600`, one entry per
-   environment.
+   environment. On Windows, without `XDG_CONFIG_HOME`:
+   `%LOCALAPPDATA%\circuitninja\credentials.json`, which only its user can
+   read by the folder's own permissions; it is local, so a roaming profile
+   never copies a single-use refresh token to another machine.
 
 A token is never accepted as a command-line argument and never printed or
 logged. An error about the credentials file names the file, never its content.
@@ -241,7 +244,8 @@ token already refreshed by another uses the new one.
 ## Schema Cache And Drift
 
 - The tool list is cached per environment in
-  `$XDG_CACHE_HOME/circuitninja/` for 24 hours, and fetched again earlier when
+  `$XDG_CACHE_HOME/circuitninja/` (on Windows, without it,
+  `%LOCALAPPDATA%\circuitninja\cache\`) for 24 hours, and fetched again earlier when
   the server reports another version at connect. A tool name, flag or field
   the cached list does not know is looked up once more in a fresh list
   before the command fails, so a tool deployed since appears at once.
@@ -273,10 +277,17 @@ token already refreshed by another uses the new one.
 ## Install
 
 The primary install is one command with no prerequisites besides `curl` or
-`wget`, `tar` and a SHA-256 tool, which every supported system has:
+`wget`, `tar` and a SHA-256 tool, which every supported system has. On macOS
+and Linux:
 
 ```sh
 curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.ps1 | iex
 ```
 
 - The script installs a standalone binary: the CLI with its runtime built in,
@@ -312,17 +323,35 @@ curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/d
   mirrors and tests. Archives are read from `<url>/latest/download/` or
   `<url>/download/v<version>/`.
 
+`install.ps1` follows the same rules on Windows x64 and arm64, with these
+differences:
+
+- It needs nothing beyond Windows PowerShell 5.1, which every supported
+  Windows has; PowerShell 7 works too.
+- It installs into `$env:CIRCUITNINJA_INSTALL_DIR`, default
+  `%LOCALAPPDATA%\Programs\circuitninja`, as `circuitninja.exe` with
+  `cn-cli.exe` beside it, a copy of the same binary.
+- A running `circuitninja.exe` cannot be overwritten, so the old one is renamed
+  aside (`circuitninja.exe.old`) before the new one takes its name, and removed
+  when it can be.
+- When the directory is not on the user's `PATH`, the script adds it to the
+  user's `PATH` in the registry and says that new terminals see it;
+  `CIRCUITNINJA_NO_MODIFY_PATH=1` leaves `PATH` alone and prints the line
+  instead.
+- The update command that the CLI names on exit code `5` is the PowerShell one
+  on Windows.
+
 Release assets, all from one tag `v<version>` that equals `package.json`'s
 version:
 
 - `circuitninja-<os>-<arch>[-musl].tar.gz`, each holding one `circuitninja`
   binary; `<os>` is `linux` or `darwin`, `<arch>` is `x64` or `arm64`.
+- `circuitninja-windows-<arch>.zip`, each holding one `circuitninja.exe`.
 - `SHA256SUMS`, in the format `sha256sum` reads.
-- `install.sh`, so the install command and the binaries come from the same
-  release.
+- `install.sh` and `install.ps1`, so the install command and the binaries come
+  from the same release.
 
 Later:
 
 - npm, for systems with Node.js 20 or later: `npx -y @circuitninja/cli` or
   `npm i -g @circuitninja/cli`.
-- Windows: an install script for PowerShell.

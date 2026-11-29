@@ -449,3 +449,13 @@ test("the release directory is never one of the checkout's own", () => {
 	expect(() => assertReleaseDir(join(root, "dist", "release"))).not.toThrow();
 	expect(() => assertReleaseDir(join(tmpdir(), "circuitninja-release"))).not.toThrow();
 });
+
+test("a Windows release is a zip holding circuitninja.exe, listed in SHA256SUMS, beside install.ps1", async () => {
+	const home = await setup();
+	const out = join(home, "release");
+	const [sum] = await buildRelease(out, ["windows-x64"]);
+	expect(sum).toMatch(/^[0-9a-f]{64}  circuitninja-windows-x64\.zip$/);
+	const listing = Bun.spawnSync(["python3", "-m", "zipfile", "-l", join(out, "circuitninja-windows-x64.zip")]);
+	expect(listing.stdout.toString()).toMatch(/^File Name.*\ncircuitninja\.exe /s);
+	expect(await readFile(join(out, "install.ps1"), "utf8")).toBe(await readFile(join(import.meta.dir, "..", "install.ps1"), "utf8"));
+}, 60_000);

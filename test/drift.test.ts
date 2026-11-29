@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import snapshot from "../schema/tools.json";
-import { breakingChanges } from "../src/drift";
+import { breakingChanges, installCommand } from "../src/drift";
 import { PAY, UPLOAD } from "../src/uses";
 
 const recorded = snapshot as unknown as Tool[];
@@ -69,4 +69,11 @@ test("a nested field found in any branch of a union is not gone", () => {
 	const invoice = props(live.outputSchema ?? {}).invoice as { anyOf: object[] };
 	invoice.anyOf = [{ type: "object", properties: { kind: { type: "string" } } }, ...invoice.anyOf];
 	expect(breakingChanges(PAY, recorded, [live])).toEqual([]);
+});
+
+test("the update command is the platform's own install command", () => {
+	expect(installCommand("linux")).toBe("curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh");
+	expect(installCommand("win32")).toBe(
+		"irm https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.ps1 | iex"
+	);
 });

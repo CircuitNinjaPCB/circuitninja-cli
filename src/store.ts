@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 
@@ -40,13 +40,26 @@ function fileFailure(path: string, action: "read" | "write", error: unknown): Cl
 	);
 }
 
-export function configDir(environ: Record<string, string | undefined>): string {
-	return join(environ.XDG_CONFIG_HOME || join(homedir(), ".config"), APP_DIR);
+/**
+ * XDG first everywhere; then `~/.config` and `~/.cache`, or on Windows the
+ * local (never roaming) application data folder (docs/contract.md "Tokens").
+ */
+export function configDir(environ: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): string {
+	const path = platform === "win32" ? win32 : posix;
+	if (environ.XDG_CONFIG_HOME) return path.join(environ.XDG_CONFIG_HOME, APP_DIR);
+	if (platform === "win32") return path.join(localAppData(environ), APP_DIR);
+	return path.join(homedir(), ".config", APP_DIR);
 }
 
-export function cacheDir(environ: Record<string, string | undefined>): string {
-	return join(environ.XDG_CACHE_HOME || join(homedir(), ".cache"), APP_DIR);
+export function cacheDir(environ: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): string {
+	const path = platform === "win32" ? win32 : posix;
+	if (environ.XDG_CACHE_HOME) return path.join(environ.XDG_CACHE_HOME, APP_DIR);
+	if (platform === "win32") return path.join(localAppData(environ), APP_DIR, "cache");
+	return path.join(homedir(), ".cache", APP_DIR);
 }
+
+const localAppData = (environ: Record<string, string | undefined>) =>
+	environ.LOCALAPPDATA || win32.join(homedir(), "AppData", "Local");
 
 async function readJson<T>(path: string): Promise<T | undefined> {
 	let text: string;
