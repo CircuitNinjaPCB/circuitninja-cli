@@ -11,6 +11,7 @@ import snapshot from "../schema/tools.json";
 import { checkArguments, describeFlags, type InputSources, type JsonSchema, toolArguments } from "./arguments";
 import { assertFits } from "./drift";
 import { login, printable } from "./auth";
+import { deviceLogin } from "./device";
 import { CLI_VERSION, callFailure, Connection, connectionFailure } from "./connection";
 import { CliError, ErrorKind, ExitCode, type ExitCodeValue, toolRefusal, usage } from "./errors";
 import { guideOf, guideText, skillDocument } from "./skill";
@@ -32,6 +33,10 @@ export type Io = {
 	/** Opens a URL in the user's browser; false when there is none. */
 	openBrowser: (url: string) => Promise<boolean>;
 	now?: () => number;
+	/** Waits; ends early when the signal aborts. Real time unless a test supplies its own. */
+	sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+	/** Runs the handler on Ctrl-C until the returned function is called. Absent: Ctrl-C ends the process. */
+	onInterrupt?: (handler: () => void) => () => void;
 };
 
 type Globals = {
@@ -49,7 +54,7 @@ Usage:
   circuitninja <command> [flags]
 
 Commands:
-  +login [--device] [--no-browser]   Sign in.
+  +login [--device] [--no-browser]   Sign in. --device: no browser here; answer a code on any device.
   +logout                            Forget the stored sign-in.
   +upload <file> --order <order> [--item <item>]
                                      Upload a Gerber archive to an order.
@@ -383,14 +388,17 @@ class Runner {
 	}
 
 	private async login(): Promise<void> {
-		if (this.globals.device) {
-			throw new CliError(
-				ErrorKind.AUTH,
-				"DEVICE_FLOW_UNAVAILABLE",
-				"Sign-in with a device code is not served by the platform yet. Sign in on a machine with a browser, or set CIRCUITNINJA_TOKEN."
-			);
-		}
 		await this.store.setAsideDamaged();
+		if (this.globals.device) {
+			await deviceLogin(this.store, this.target, {
+				show: (text) => this.io.stderr(text),
+				now: this.io.now,
+				sleep: this.io.sleep,
+				onInterrupt: this.io.onInterrupt,
+			});
+			this.print({ signed_in: true, environment: this.target.key }, `Signed in to ${this.target.mcpUrl.origin}.`);
+			return;
+		}
 		await login(this.store, this.target, async (url) => {
 			if (this.globals.noBrowser) {
 				this.io.stderr(`Open this link on this machine to sign in:\n${printable(url.href)}`);
@@ -400,8 +408,8 @@ class Runner {
 				throw new CliError(
 					ErrorKind.AUTH,
 					"NO_BROWSER",
-					"No browser on this machine, and the platform does not serve sign-in with a device code yet. " +
-						"Run `circuitninja +login --no-browser` and open the link where 127.0.0.1 is this machine, or set CIRCUITNINJA_TOKEN."
+					"No browser on this machine. Run `circuitninja +login --device` and answer the code on any device, " +
+						"run `circuitninja +login --no-browser` and open the link where 127.0.0.1 is this machine, or set CIRCUITNINJA_TOKEN."
 				);
 			}
 			this.io.stderr(`Opened the browser to sign in. If it did not open, visit:\n${printable(url.href)}`);

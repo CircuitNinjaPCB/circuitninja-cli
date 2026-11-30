@@ -33,6 +33,8 @@ import type { Target } from "./target";
 /** `offline_access` brings the refresh token that keeps a sign-in alive past the hour. */
 export const SCOPE = "ordering offline_access";
 export const CLIENT_NAME = "CircuitNinja CLI";
+export const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+export const CODE_GRANT = "authorization_code";
 const CALLBACK_PATH = "/callback";
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 /** Refresh this long before the access token expires, so a call never starts with a dying token. */
@@ -82,8 +84,10 @@ export class CliOAuthProvider implements OAuthClientProvider {
 		return this.options.interactive.state;
 	}
 
+	/** A client registered for the device grant alone cannot take a redirect; this flow registers its own. */
 	async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-		return (await this.options.store.get(this.options.target.key)).client;
+		const { client } = await this.options.store.get(this.options.target.key);
+		return client && grantsOf(client).includes(CODE_GRANT) ? client : undefined;
 	}
 
 	async saveClientInformation(client: OAuthClientInformationMixed): Promise<void> {
@@ -128,7 +132,11 @@ export class CliOAuthProvider implements OAuthClientProvider {
 	}
 }
 
-const expiryOf = (tokens: OAuthTokens, now = Date.now()) =>
+/** The grants a client registered for; the default of RFC 7591 when it says none. */
+export const grantsOf = (client: OAuthClientInformationMixed): string[] =>
+	(client as { grant_types?: string[] }).grant_types ?? [CODE_GRANT];
+
+export const expiryOf = (tokens: OAuthTokens, now = Date.now()) =>
 	tokens.expires_in === undefined ? undefined : now + tokens.expires_in * 1000;
 
 const CALLBACK_PAGE = (title: string, body: string) =>

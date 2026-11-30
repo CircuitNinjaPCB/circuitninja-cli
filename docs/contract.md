@@ -152,18 +152,42 @@ The client registers itself (dynamic client registration) and asks for the
   for a browser on the same machine. The sign-in waits five minutes. An
   abandoned or failed `+login` keeps the previous sign-in.
 - **Device code** (`--device`), for machines without a browser (SSH, sandbox,
-  CI): the device authorization grant (RFC 8628). The CLI prints the
-  verification URL and a user code, then polls the token endpoint until the
-  user approves or the code expires.
+  CI): the device authorization grant (RFC 8628). The CLI never opens a
+  browser and listens on no port. It asks for the same scope
+  (`ordering offline_access`), prints to stderr the verification URL, the user
+  code grouped as `ABCD-EFGH`, and the link with the code filled in, then
+  polls the token endpoint every `interval` seconds until the user answers or
+  `expires_in` runs out. `slow_down` adds 5 seconds to the interval for the
+  rest of the poll. Ctrl-C ends the wait and changes nothing. The endpoints
+  come from the authorization server's metadata
+  (`device_authorization_endpoint`, `token_endpoint`). A poll that cannot
+  reach the server, or that gets a server error, ends the sign-in with exit
+  `4`, retryable.
 
-The CLI opens the browser itself. When it cannot, it stops at once with exit
-code `3`, naming the ways in: `--no-browser`, `--device`, or
-`CIRCUITNINJA_TOKEN`. Both flows give the same token; the user revokes it in
+  The device grant needs a client registered for it; a client registered for
+  the code flow alone is refused with `unauthorized_client`. Each flow reuses
+  the stored client only when it was registered for that flow's grant, and
+  registers afresh otherwise. The new client is stored together with the new
+  tokens, so an abandoned `+login --device` changes nothing. Refresh needs
+  only the client that issued the tokens.
+
+  Outcomes, all exit `3` unless noted:
+
+  | Code | When | Message tells the user to |
+  | --- | --- | --- |
+  | `DEVICE_DENIED` | The user denied the request. | Run `+login --device` again if that was a mistake. |
+  | `DEVICE_EXPIRED` | The code expired before an answer. | Run `+login --device` again and answer within the time shown. |
+  | `DEVICE_CANCELLED` | Ctrl-C. | Nothing was changed. |
+  | `DEVICE_FAILED` | The platform refused the request itself (`invalid_grant`, `invalid_client`, `invalid_request`, `invalid_scope`, `invalid_target`). | Run `+login --device` again. |
+  | `DEVICE_FLOW_UNAVAILABLE` | The platform's metadata lists no device authorization endpoint. | Use a machine with a browser, or `CIRCUITNINJA_TOKEN`. |
+
+  The success result is the one the browser flow prints.
+
+The CLI opens the browser itself. When it cannot (no display, no opener), it
+stops at once with exit code `3` and code `NO_BROWSER`, naming the ways in:
+`--no-browser`, `--device`, or `CIRCUITNINJA_TOKEN`. It never switches to the
+device flow on its own. Both flows give the same token; the user revokes it in
 the platform's settings like any other connected agent.
-
-The device flow needs the platform's device authorization endpoint and its
-`/device` page; until the platform serves them, `--device` fails with exit
-code `3` and says so.
 
 ## Tokens
 
