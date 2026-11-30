@@ -72,8 +72,11 @@ test("a nested field found in any branch of a union is not gone", () => {
 });
 
 test("the update command is the platform's own install command", () => {
-	expect(installCommand("linux")).toBe("curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh");
-	expect(installCommand("win32")).toBe(
-		"irm https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.ps1 | iex"
-	);
+	expect(installCommand("linux", false)).toBe("curl -fsSL https://circuitninja.com/cli/install.sh | sh");
+	expect(installCommand("win32", false)).toBe("irm https://circuitninja.com/cli/install.ps1 | iex");
+});
+
+test("the npm package names npm's update command on every platform", () => {
+	expect(installCommand("linux", true)).toBe("npm install -g @circuitninja/cli@latest");
+	expect(installCommand("win32", true)).toBe("npm install -g @circuitninja/cli@latest");
 });

@@ -4,12 +4,18 @@
 	"description": "Command-line access to CircuitNinja for people and AI agents",
 	"license": "MIT",
 	"type": "module",
-	"private": true,
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/CircuitNinjaPCB/circuitninja-cli.git"
+	},
+	"homepage": "https://github.com/CircuitNinjaPCB/circuitninja-cli#readme",
+	"bugs": "https://github.com/CircuitNinjaPCB/circuitninja-cli/issues",
+	"keywords": ["circuitninja", "pcb", "mcp", "cli", "ai-agents"],
 	"bin": {
 		"circuitninja": "dist/cli.js",
 		"cn-cli": "dist/cli.js"
 	},
-	"files": ["dist"],
+	"files": ["dist/cli.js"],
 	"engines": {
 		"node": ">=20"
 	},
@@ -20,14 +26,12 @@
 		"test": "bun test",
 		"typecheck": "tsc --noEmit"
 	},
-	"dependencies": {
-		"@modelcontextprotocol/sdk": "1.32.2",
-		"ajv": "8.20.0"
-	},
 	"devDependencies": {
+		"@modelcontextprotocol/sdk": "1.32.2",
 		"@stdd/cli": "0.13.0",
 		"@types/bun": "^1.4.5",
 		"@types/node": "^26.6.11",
+		"ajv": "8.20.0",
 		"typescript": "^7.0.2",
 		"zod": "^4.6.7"
 	}
