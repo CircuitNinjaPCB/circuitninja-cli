@@ -281,15 +281,18 @@ The primary install is one command with no prerequisites besides `curl` or
 and Linux:
 
 ```sh
-curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh
+curl -fsSL https://circuitninja.com/cli/install.sh | sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.ps1 | iex
+irm https://circuitninja.com/cli/install.ps1 | iex
 ```
 
+- `circuitninja.com/cli/install.sh` and `install.ps1` redirect to the same
+  file in the latest release, so the release's own address works too:
+  `https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh`.
 - The script installs a standalone binary: the CLI with its runtime built in,
   so no Node.js, Bun or package manager is needed.
 - Platforms: Linux x64 and arm64 (glibc and musl), macOS x64 and arm64. On

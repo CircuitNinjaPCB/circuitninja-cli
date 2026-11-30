@@ -60,11 +60,11 @@ export function breakingChanges(use: ToolUse, recorded: Tool[], live: Tool[]): s
 	return problems;
 }
 
-const RELEASES = "https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download";
+const INSTALL_SCRIPTS = "https://circuitninja.com/cli";
 
 /** The platform's install command, which also upgrades the CLI in place (docs/contract.md "Install"). */
 export function installCommand(platform: NodeJS.Platform = process.platform): string {
-	return platform === "win32" ? `irm ${RELEASES}/install.ps1 | iex` : `curl -fsSL ${RELEASES}/install.sh | sh`;
+	return platform === "win32" ? `irm ${INSTALL_SCRIPTS}/install.ps1 | iex` : `curl -fsSL ${INSTALL_SCRIPTS}/install.sh | sh`;
 }
 
 /** Throws exit code 5 when the live tool no longer fits the command. */

@@ -25,13 +25,13 @@
 macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.sh | sh
+curl -fsSL https://circuitninja.com/cli/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/CircuitNinjaPCB/circuitninja-cli/releases/latest/download/install.ps1 | iex
+irm https://circuitninja.com/cli/install.ps1 | iex
 ```
 
 A single binary for x64 and arm64; no Node.js needed. Run the same command
