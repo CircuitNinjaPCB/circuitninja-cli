@@ -25,8 +25,7 @@ web-services). The CLI adds no rule and no bypass.
 
 - Command: `circuitninja`. The install also places `cn-cli`, an alias for
   the same binary.
-- npm package: `@circuitninja/cli`, the same commands for systems that
-  already have Node.js.
+- npm package, later: `@circuitninja/cli`. It is not published yet.
 
 ## Commands
 
@@ -355,17 +354,7 @@ version:
 - `install.sh` and `install.ps1`, so the install command and the binaries come
   from the same release.
 
-### npm
+Later:
 
-```sh
-npm install -g @circuitninja/cli
-```
-
-- The package is the CLI as one JavaScript file for Node.js 20 or newer,
-  with the same commands, `circuitninja` and `cn-cli`.
-  `npx -y @circuitninja/cli <command>` runs it without installing.
-- Each release publishes it from the release workflow with npm provenance,
-  which links the package to the commit and workflow run that built it.
-- An outdated CLI names the command that updates it the way it was
-  installed: `npm install -g @circuitninja/cli@latest` for the npm package,
-  the install script otherwise ("Schema Cache And Drift").
+- npm, for systems with Node.js 20 or later: `npx -y @circuitninja/cli` or
+  `npm i -g @circuitninja/cli`.

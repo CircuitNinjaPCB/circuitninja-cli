@@ -61,18 +61,9 @@ export function breakingChanges(use: ToolUse, recorded: Tool[], live: Tool[]): s
 }
 
 const INSTALL_SCRIPTS = "https://circuitninja.com/cli";
-const NPM_UPDATE = "npm install -g @circuitninja/cli@latest";
 
-/** Whether this CLI is the npm package: the standalone binary has Bun built in, Node.js does not. */
-const fromNpm = typeof (globalThis as { Bun?: unknown }).Bun === "undefined";
-
-/**
- * The command that updates the CLI the way it was installed: npm for the npm
- * package, else the platform's install script, which upgrades in place
- * (docs/contract.md "Install").
- */
-export function installCommand(platform: NodeJS.Platform = process.platform, npm = fromNpm): string {
-	if (npm) return NPM_UPDATE;
+/** The platform's install command, which also upgrades the CLI in place (docs/contract.md "Install"). */
+export function installCommand(platform: NodeJS.Platform = process.platform): string {
 	return platform === "win32" ? `irm ${INSTALL_SCRIPTS}/install.ps1 | iex` : `curl -fsSL ${INSTALL_SCRIPTS}/install.sh | sh`;
 }
 
