@@ -14,5 +14,9 @@ const code = await main({
 	readStdin,
 	isTty: Boolean(process.stdout.isTTY),
 	openBrowser: (url) => openBrowser(url, process.env),
+	onInterrupt: (handler) => {
+		process.once("SIGINT", handler);
+		return () => void process.off("SIGINT", handler);
+	},
 });
 process.exitCode = code;

@@ -384,6 +384,7 @@ test("+login with no browser on this machine stops at once and names the ways in
 	const error = JSON.parse(result.stderr);
 	expect(error.code).toBe("NO_BROWSER");
 	expect(error.message).toContain("--no-browser");
+	expect(error.message).toContain("--device");
 });
 
 test("checking a schema with formats prints nothing beside the result", async () => {
