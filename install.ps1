@@ -114,9 +114,25 @@ function Assert-Checksum([string] $dir, [string] $asset) {
 function Set-Binary([string] $source, [string] $target) {
 	$old = "$target.old"
 	Remove-Item $old -Force -ErrorAction SilentlyContinue
-	if (Test-Path $target) { Move-Item $target $old -Force }
-	Move-Item $source $target -Force
+	if (Test-Path $target) { Move-WhenFree $target $old }
+	Move-WhenFree $source $target
 	Remove-Item $old -Force -ErrorAction SilentlyContinue
+}
+
+# An antivirus scans a new .exe and holds it open for a moment, so a move right
+# after the unpacking can fail with "being used by another process"; it retries
+# for up to about 10 seconds before giving up.
+function Move-WhenFree([string] $from, [string] $to) {
+	$attempts = 20
+	for ($i = 1; ; $i++) {
+		try {
+			Move-Item $from $to -Force -ErrorAction Stop
+			return
+		} catch {
+			if ($i -ge $attempts) { throw }
+			Start-Sleep -Milliseconds 500
+		}
+	}
 }
 
 function Add-ToPath([string] $dir) {
