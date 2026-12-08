@@ -1,14 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect, createServer as createNetServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { main } from "../src/cli";
 import { ExitCode } from "../src/errors";
 import { CredentialStore } from "../src/store";
-import { PLATFORM_INSTRUCTIONS, type Platform, type PlatformOptions, startPlatform, TOKEN } from "./platform";
+import { PLATFORM_INSTRUCTIONS, type Platform, type PlatformOptions, REGISTERED_CLIENT, startPlatform, TOKEN } from "./platform";
 
 let platform: Platform;
 let home: string;
@@ -38,6 +38,7 @@ async function run(
 		url?: string;
 		browser?: boolean;
 		onOpen?: (url: string) => Promise<boolean>;
+		onStderr?: (text: string) => void;
 	} = {}
 ): Promise<Run> {
 	const out: string[] = [];
@@ -54,7 +55,10 @@ async function run(
 		argv,
 		environ,
 		stdout: (text) => out.push(text),
-		stderr: (text) => err.push(text),
+		stderr: (text) => {
+			err.push(text);
+			options.onStderr?.(text);
+		},
 		readStdin: async () => {
 			const text = stdin;
 			stdin = "";
@@ -194,10 +198,22 @@ describe("sign-in", () => {
 		expect(JSON.parse(result.stderr).message).toContain("CIRCUITNINJA_TOKEN");
 	});
 
-	test.each([["--device"], ["--code"], ["extra"]])("+login refuses %s like any unknown argument, exit 2, before any request", async (argument) => {
+	test.each([
+		["+login", "--device", ["+login", "--device"]],
+		["+login", "--code", ["+login", "--code"]],
+		["+login", "extra-arg", ["+login", "extra-arg"]],
+		["+logout", "--bogus", ["+logout", "--bogus"]],
+		["+logout", "extra-arg", ["+logout", "extra-arg"]],
+		["+upload", "--bogus", ["+upload", "board.zip", "--order", "O1", "--bogus"]],
+		["+upload", "extra-arg", ["+upload", "board.zip", "extra-arg", "--order", "O1"]],
+		["+pay", "--bogus", ["+pay", "PAY-1", "--bogus"]],
+		["+pay", "extra-arg", ["+pay", "PAY-1", "extra-arg"]],
+	])("%s refuses %s like any argument its usage does not name, exit 2, before any request", async (command, argument, argv) => {
+		const signIn = { client: { client_id: "kept" }, tokens: { access_token: "kept", token_type: "Bearer" } };
+		await storeFor().update(platformKey(), () => signIn);
 		const before = platform.registrations();
 		const opened: string[] = [];
-		const result = await run(["+login", argument], {
+		const result = await run(argv, {
 			token: null,
 			onOpen: async (url) => {
 				opened.push(url);
@@ -207,10 +223,14 @@ describe("sign-in", () => {
 		expect(result.code).toBe(ExitCode.USAGE);
 		const error = JSON.parse(result.stderr);
 		expect(error).toMatchObject({ code: "USAGE", retryable: false });
-		expect(error.message).toContain(argument);
-		expect(error.message).toContain("Usage: circuitninja +login [--no-browser]");
+		expect(error.message).toContain(`'${argument}'`);
+		expect(error.message).toContain(`Usage: circuitninja ${command}`);
+		// Node's own hint to pass the flag after `--` would only be refused again.
+		expect(error.message).not.toContain("after '--'");
 		expect(opened).toEqual([]);
 		expect(platform.registrations()).toBe(before);
+		expect(platform.calls).toEqual([]);
+		expect(await storeFor().get(platformKey())).toEqual(signIn);
 	});
 
 	test("help names no flag +login refuses", async () => {
@@ -406,8 +426,52 @@ test("+login with no browser on this machine stops at once and names the ways in
 	const error = JSON.parse(result.stderr);
 	expect(error.code).toBe("NO_BROWSER");
 	expect(error.message).toContain("--no-browser");
-	expect(error.message).toContain("CIRCUITNINJA_TOKEN");
 	expect(error.message).not.toContain("--device");
+});
+
+test("+login --no-browser prints the port to forward, and a browser behind the forward signs in", async () => {
+	// The browser runs on another machine; `ssh -L <port>:127.0.0.1:<port>`
+	// carries its redirect to the CLI. Here the forward is a TCP relay.
+	const relays: Server[] = [];
+	let printedPort: number | undefined;
+	let forwardedTo: string | undefined;
+	const result = await run(["+login", "--no-browser"], {
+		token: null,
+		onOpen: async () => {
+			throw new Error("--no-browser must not open a browser");
+		},
+		onStderr: (text) => {
+			const link = text.match(/https?:\/\/\S+\/authorize\S*/)?.[0];
+			const forward = text.match(/ssh -L (\d+):127\.0\.0\.1:(\d+)/);
+			if (!link || !forward) return;
+			printedPort = Number(forward[1]);
+			expect(Number(forward[2])).toBe(printedPort);
+			setTimeout(async () => {
+				const relay = createNetServer((socket) => {
+					const upstream = connect(printedPort ?? 0, "127.0.0.1");
+					socket.pipe(upstream).pipe(socket);
+					upstream.on("error", () => socket.destroy());
+					socket.on("error", () => upstream.destroy());
+				});
+				relays.push(relay);
+				await new Promise<void>((ok) => relay.listen(0, "127.0.0.1", ok));
+				// The platform sends the browser back to 127.0.0.1:<printed port>.
+				const consent = await fetch(link, { redirect: "manual" });
+				const back = new URL(consent.headers.get("location") ?? "");
+				expect(Number(back.port)).toBe(printedPort ?? -1);
+				back.port = String((relay.address() as AddressInfo).port);
+				forwardedTo = back.href;
+				await fetch(back);
+			}, 10);
+		},
+	});
+	for (const relay of relays) relay.close();
+	expect(result.code).toBe(ExitCode.OK);
+	expect(printedPort).toBeGreaterThan(0);
+	expect(forwardedTo).toContain("/callback?code=");
+	const stored = await storeFor().get(platformKey());
+	expect(stored.client?.client_id).toBe(REGISTERED_CLIENT);
+	expect(stored.tokens?.access_token).toMatch(/^access-/);
 });
 
 test("checking a schema with formats prints nothing beside the result", async () => {

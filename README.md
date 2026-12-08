@@ -40,7 +40,8 @@ again to upgrade. Options: [Install](docs/contract.md#install).
 ## Quick start
 
 ```sh
-# Sign in once, in the browser (no browser here: set CIRCUITNINJA_TOKEN)
+# Sign in once, in the browser. Over SSH: +login --no-browser prints the link
+# and the port to forward from the machine with the browser (ssh -L).
 circuitninja +login
 
 # The ordering steps and every tool, then one tool's flags
@@ -75,7 +76,12 @@ The CLI is made to be called by an agent as well as typed by a person.
 gh skill install CircuitNinjaPCB/circuitninja-cli circuitninja --scope user
 ```
 
-For CI and sandboxes, set `CIRCUITNINJA_TOKEN` instead of signing in.
+Sign-in needs a browser that reaches the CLI's port: on the same machine, or
+over SSH with `+login --no-browser` and the port it prints forwarded
+(`ssh -L <port>:127.0.0.1:<port>`). A sandbox or CI job with neither has no
+sign-in of its own. `CIRCUITNINJA_TOKEN` takes an access token that whoever
+runs the CLI already holds; the CLI does not issue, print or refresh it, so it
+works until it expires.
 
 | Exit | Meaning |
 | :-- | :-- |

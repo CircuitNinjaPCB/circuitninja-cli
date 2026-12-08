@@ -149,32 +149,41 @@ The client registers itself (dynamic client registration) and asks for the
 `ordering` scope.
 
 Sign-in uses the authorization code grant with PKCE (S256) and a redirect to
-`http://127.0.0.1:<port>/callback` on a port the system picks, so the browser
-must run on the same machine as the CLI.
+`http://127.0.0.1:<port>/callback` on a port the system picks. The browser
+must reach that port: it runs on the same machine as the CLI, or on a machine
+that forwards the port to the CLI's machine.
 
 - The port stays open until the token exchange ends, so a repeated redirect
   still gets the signed-in page. A request to that port without the sign-in's
   `state` is answered and ignored.
-- `--no-browser` prints the link instead of opening it, for a browser on the
-  same machine.
+- `--no-browser` prints the link instead of opening it, then the port and the
+  command that forwards it from the machine with the browser:
+  `ssh -L <port>:127.0.0.1:<port> <this machine>`. The forward must be open
+  before the user confirms the sign-in in the browser.
 - The sign-in waits five minutes. An abandoned or failed `+login` keeps the
-  previous sign-in.
+  previous sign-in: a client it registers is stored only together with the
+  tokens that sign-in brings.
 - `+login` reuses the stored client only when it was registered for the
   authorization code grant, and registers afresh otherwise. Refresh needs
-  only the client that issued the tokens.
+  only the client that issued the tokens, whatever grant it was registered
+  for: a device-code client stored by release 0.1.0 still refreshes its tokens.
 - The CLI opens the browser itself. When it cannot (no display, no opener), it
-  stops at once with exit code `3` and code `NO_BROWSER`, naming the ways in:
-  `--no-browser` or `CIRCUITNINJA_TOKEN`.
+  stops at once with exit code `3` and code `NO_BROWSER`, naming
+  `--no-browser`.
 
-The CLI has no sign-in without a browser. On a machine without one (SSH,
-sandbox, CI), set `CIRCUITNINJA_TOKEN` (see [Tokens](#tokens)). The user
-revokes a token in the platform's settings like any other connected agent.
+Every sign-in needs a browser that can reach the port. A machine without one
+(over SSH) signs in with `--no-browser` and the forwarded port. A sandbox or CI
+job that cannot forward a port has no sign-in of its own; it can only be
+given a token (see [Tokens](#tokens)). The user revokes a sign-in in the
+platform's settings like any other connected agent.
 
 ## Tokens
 
 The CLI looks for a token in this order and uses the first it finds:
 
-1. `CIRCUITNINJA_TOKEN` environment variable.
+1. `CIRCUITNINJA_TOKEN` environment variable: an access token for the
+   platform that whoever runs the CLI already holds. The CLI does not issue,
+   print or refresh it, so it works until it expires or is revoked.
 2. `$XDG_CONFIG_HOME/circuitninja/credentials.json` (default
    `~/.config/circuitninja/credentials.json`), mode `0600`, one entry per
    environment. On Windows, without `XDG_CONFIG_HOME`:

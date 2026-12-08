@@ -17,8 +17,12 @@ with `+` are the CLI's own.
    fields, including the fields inside array and object flags.
    `circuitninja get <tool>` prints its output schema too.
 3. Exit code 3 means not signed in: ask the user to run `circuitninja +login`.
-   Sign-in needs a browser on the same machine; in a sandbox, over SSH or in
-   CI, the user sets `CIRCUITNINJA_TOKEN` instead.
+   Sign-in needs a browser that reaches the CLI's port: on the same machine,
+   or over SSH with `circuitninja +login --no-browser`, which prints the link
+   and the port the user forwards from the machine with the browser
+   (`ssh -L <port>:127.0.0.1:<port>`). A sandbox or CI job with neither has no
+   sign-in of its own. `CIRCUITNINJA_TOKEN` takes an access token the user
+   already holds; the CLI never issues, prints or refreshes it.
 
 ## Calling
 

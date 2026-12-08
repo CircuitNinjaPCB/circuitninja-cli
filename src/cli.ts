@@ -48,7 +48,7 @@ Usage:
   circuitninja <command> [flags]
 
 Commands:
-  +login [--no-browser]              Sign in through the browser. No browser here: set CIRCUITNINJA_TOKEN.
+  +login [--no-browser]              Sign in through the browser. --no-browser prints the link and the port to forward.
   +logout                            Forget the stored sign-in.
   +upload <file> --order <order> [--item <item>]
                                      Upload a Gerber archive to an order.
@@ -222,6 +222,7 @@ class Runner {
 			case "+pay":
 				return this.pay(args);
 			case "+logout":
+				parseCommand(args, {}, LOGOUT_USAGE, 0);
 				await this.store.setAsideDamaged();
 				await this.store.forget(this.target.key);
 				this.print({ signed_out: true }, "Signed out.");
@@ -329,9 +330,9 @@ class Runner {
 	}
 
 	private async upload(argv: string[]): Promise<void> {
-		const { positionals, values } = parseCommand(argv, { order: { type: "string" }, item: { type: "string" } }, UPLOAD_USAGE);
+		const { positionals, values } = parseCommand(argv, { order: { type: "string" }, item: { type: "string" } }, UPLOAD_USAGE, 1);
 		const [path] = positionals;
-		if (positionals.length !== 1 || !path || !values.order) throw usage(UPLOAD_USAGE);
+		if (!path || !values.order) throw usage(UPLOAD_USAGE);
 		let bytes: Buffer;
 		try {
 			bytes = await readFile(path);
@@ -360,9 +361,8 @@ class Runner {
 	}
 
 	private async pay(argv: string[]): Promise<void> {
-		const { positionals } = parseCommand(argv, {}, PAY_USAGE);
-		const [order] = positionals;
-		if (positionals.length !== 1 || !order) throw usage(PAY_USAGE);
+		const [order] = parseCommand(argv, {}, PAY_USAGE, 1).positionals;
+		if (!order) throw usage(PAY_USAGE);
 		await this.withConnection(async (connection) => {
 			const answer = (await this.callFitting(connection, PAY, { order_id: order })) as AmountDue | undefined;
 			if (answer === undefined) return;
@@ -381,20 +381,24 @@ class Runner {
 	}
 
 	private async login(argv: string[]): Promise<void> {
-		const { positionals } = parseCommand(argv, {}, LOGIN_USAGE);
-		if (positionals.length > 0) throw usage(`Unexpected argument '${positionals[0]}'.\n${LOGIN_USAGE}`);
+		parseCommand(argv, {}, LOGIN_USAGE, 0);
 		await this.store.setAsideDamaged();
 		await login(this.store, this.target, async (url) => {
 			if (this.globals.noBrowser) {
-				this.io.stderr(`Open this link on this machine to sign in:\n${printable(url.href)}`);
+				const port = new URL(url.searchParams.get("redirect_uri") ?? "").port;
+				this.io.stderr(
+					`Open this link in a browser to sign in:\n${printable(url.href)}\n` +
+						`The browser returns to 127.0.0.1:${port}. On another machine, forward that port first:\n` +
+						`  ssh -L ${port}:127.0.0.1:${port} <this machine>`
+				);
 				return;
 			}
 			if (!(await this.io.openBrowser(url.href))) {
 				throw new CliError(
 					ErrorKind.AUTH,
 					"NO_BROWSER",
-					"No browser on this machine. Run `circuitninja +login --no-browser` and open the link where 127.0.0.1 is this machine, " +
-						"or set CIRCUITNINJA_TOKEN."
+					"No browser on this machine. Run `circuitninja +login --no-browser`: it prints the link " +
+						"and the port to forward from the machine with the browser."
 				);
 			}
 			this.io.stderr(`Opened the browser to sign in. If it did not open, visit:\n${printable(url.href)}`);
@@ -404,13 +408,14 @@ class Runner {
 }
 
 const LOGIN_USAGE = "Usage: circuitninja +login [--no-browser]";
+const LOGOUT_USAGE = "Usage: circuitninja +logout";
 const UPLOAD_USAGE = "Usage: circuitninja +upload <file> --order <order> [--item <item>]";
 const PAY_USAGE = "Usage: circuitninja +pay <order> [--no-browser]";
 
 /** The usage `--help` prints for each command the CLI owns. */
 const COMMAND_USAGE: Record<string, string> = {
 	"+login": LOGIN_USAGE,
-	"+logout": "Usage: circuitninja +logout",
+	"+logout": LOGOUT_USAGE,
 	"+upload": UPLOAD_USAGE,
 	"+pay": PAY_USAGE,
 	list: "Usage: circuitninja list",
@@ -434,16 +439,26 @@ type AmountDue = { invoice: { status: string } | null; payment_page_url: string 
 
 type CommandOptions = Record<string, { type: "string" | "boolean" }>;
 
-/** A hand-written command's own flags; anything else is a usage error. */
-function parseCommand(argv: string[], options: CommandOptions, usageText: string) {
+/**
+ * A hand-written command's own flags and at most `positionals` arguments;
+ * anything else is a usage error that names it.
+ */
+function parseCommand(argv: string[], options: CommandOptions, usageText: string, positionals: number) {
+	const refuse = (message: string) => usage(`${message}\n${usageText}`);
+	// Unknown flags are named here: Node's own message suggests passing the
+	// flag after `--`, which this command would refuse as well.
+	const { tokens } = parseArgs({ args: argv, options, allowPositionals: true, strict: false, tokens: true });
+	const unknown = tokens.find((token) => token.kind === "option" && !Object.hasOwn(options, token.name));
+	if (unknown?.kind === "option") throw refuse(`Unknown flag '${unknown.rawName}'.`);
+	let parsed: { positionals: string[]; values: Record<string, string | undefined> };
 	try {
-		return parseArgs({ args: argv, options, allowPositionals: true, strict: true }) as {
-			positionals: string[];
-			values: Record<string, string | undefined>;
-		};
+		parsed = parseArgs({ args: argv, options, allowPositionals: true, strict: true }) as typeof parsed;
 	} catch (error) {
-		throw usage(`${error instanceof Error ? error.message : String(error)}\n${usageText}`);
+		throw refuse(error instanceof Error ? error.message : String(error));
 	}
+	const extra = parsed.positionals[positionals];
+	if (extra !== undefined) throw refuse(`Unexpected argument '${extra}'.`);
+	return parsed;
 }
 
 function reportError(io: Io, error: CliError, asJson: boolean): void {
