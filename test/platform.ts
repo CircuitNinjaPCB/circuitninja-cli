@@ -47,6 +47,11 @@ export type Platform = {
 	devicePolls: Record<string, string>[];
 	/** Makes the token endpoint answer 503, as during an outage. */
 	tokenOutage: (on: boolean) => void;
+	/**
+	 * Makes the token endpoint refuse the code exchange of a client /register gave
+	 * out, with 401 `invalid_client`, as the platform answers a client it does not accept.
+	 */
+	refuseRegisteredClients: (on: boolean) => void;
 	close: () => Promise<void>;
 };
 
@@ -288,6 +293,7 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 	const deviceAnswers = [...(options.device?.answers ?? [])];
 	const deviceClients = new Set<string>();
 	let outage = false;
+	let refuseRegistered = false;
 	let origin = "";
 	const issueRefreshToken = (clientId = REGISTERED_CLIENT) => {
 		const token = `refresh-${++issued}`;
@@ -374,6 +380,9 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 				const challenge = createHash("sha256")
 					.update(params.get("code_verifier") ?? "")
 					.digest("base64url");
+				if (refuseRegistered && clientId === REGISTERED_CLIENT) {
+					return json(response, 401, { error: "invalid_client", error_description: "client is not accepted" });
+				}
 				if (
 					!granted ||
 					granted.clientId !== clientId ||
@@ -473,6 +482,9 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 		devicePolls,
 		tokenOutage: (on) => {
 			outage = on;
+		},
+		refuseRegisteredClients: (on) => {
+			refuseRegistered = on;
 		},
 		close: () => new Promise((ok) => http.close(() => ok())),
 	};

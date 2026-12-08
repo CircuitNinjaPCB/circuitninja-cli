@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -170,18 +170,22 @@ test.each([
 	});
 });
 
-test("a refused client this +login registered is forgotten in memory, and the stored one stays", async () => {
-	await withDeviceSignIn(async ({ store, target, tokens }) => {
-		const provider = new CliOAuthProvider({
-			store,
-			target,
-			interactive: { redirectUrl: "http://127.0.0.1:1/callback", state: "s", onAuthorizationUrl: () => {} },
-		});
-		provider.saveClientInformation({ client_id: "fresh" });
-		expect(await provider.clientInformation()).toMatchObject({ client_id: "fresh" });
-		await provider.invalidateCredentials("client");
-		expect(await provider.clientInformation()).toBeUndefined();
-		expect(await store.get(target.key)).toEqual({ client: DEVICE_CLIENT, tokens, expiresAt: 0 });
+test("a +login whose new client the platform refuses keeps the stored client and its tokens", async () => {
+	await withDeviceSignIn(async ({ platform, store, target }) => {
+		platform.refuseRegisteredClients(true);
+		const before = await readFile(store.path, "utf8");
+		// The browser follows the consent redirect; the code exchange is refused
+		// with invalid_client, and the SDK forgets the client and tries again.
+		const failure = await login(store, target, async (url) => {
+			setTimeout(() => void fetch(url), 10);
+		}).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(CliError);
+		expect((failure as CliError).code).toBe("NOT_SIGNED_IN");
+		// The retry found no code-grant client: the one this +login registered was forgotten.
+		expect((failure as CliError).message).toContain("no longer knows this CLI's registration");
+		expect(platform.registrations()).toBe(1);
+		expect(await readFile(store.path, "utf8")).toEqual(before);
+		expect(await refreshSignIn(store, target)).toMatch(/^access-/);
 	});
 });
 
