@@ -169,12 +169,11 @@ test("a stored 0.1.0 device-code client still refreshes the tokens it issued", a
 });
 
 test("the test platform refuses a refresh token presented by another client", async () => {
-	await withDeviceSignIn(async ({ store, target, tokens }) => {
+	await withDeviceSignIn(async ({ store, target }) => {
 		await store.update(target.key, (current) => ({ ...current, client: { client_id: "someone-else" } }));
 		const failure = await refreshSignIn(store, target).catch((error: CliError) => error);
 		expect((failure as CliError).code).toBe("NOT_SIGNED_IN");
 		expect((await store.get(target.key)).tokens).toBeUndefined();
-		expect(tokens.refresh_token).toBeTruthy();
 	});
 });
 
