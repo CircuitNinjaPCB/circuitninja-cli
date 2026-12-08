@@ -62,6 +62,12 @@ type ProviderOptions = {
  */
 export class CliOAuthProvider implements OAuthClientProvider {
 	private verifier: string | undefined;
+	/**
+	 * The client this sign-in registered. It is stored only with the tokens it
+	 * brings: alone on disk it would sit beside refresh tokens another client
+	 * issued, and their next refresh would be refused.
+	 */
+	private registered: OAuthClientInformationMixed | undefined;
 
 	constructor(private readonly options: ProviderOptions) {}
 
@@ -86,12 +92,13 @@ export class CliOAuthProvider implements OAuthClientProvider {
 
 	/** A client registered for the device grant alone cannot take a redirect; this flow registers its own. */
 	async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
+		if (this.registered) return this.registered;
 		const { client } = await this.options.store.get(this.options.target.key);
 		return client && grantsOf(client).includes(CODE_GRANT) ? client : undefined;
 	}
 
-	async saveClientInformation(client: OAuthClientInformationMixed): Promise<void> {
-		await this.options.store.update(this.options.target.key, (current) => ({ ...current, client }));
+	saveClientInformation(client: OAuthClientInformationMixed): void {
+		this.registered = client;
 	}
 
 	/** The stored tokens are ignored, and kept until the new ones arrive. */
@@ -99,9 +106,12 @@ export class CliOAuthProvider implements OAuthClientProvider {
 		return undefined;
 	}
 
+	/** The new tokens, in one write with the client that issued them when this sign-in registered one. */
 	async saveTokens(tokens: OAuthTokens): Promise<void> {
+		const registered = this.registered;
 		await this.options.store.update(this.options.target.key, (current) => ({
 			...current,
+			...(registered ? { client: registered } : {}),
 			tokens,
 			expiresAt: expiryOf(tokens),
 		}));
@@ -122,11 +132,13 @@ export class CliOAuthProvider implements OAuthClientProvider {
 
 	/**
 	 * A refused client is forgotten, so the next attempt registers again; the
-	 * previous tokens stay until new ones arrive.
+	 * previous tokens stay until new ones arrive. A client this sign-in
+	 * registered was never stored, so the stored one stays with its tokens.
 	 */
 	async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
 		if (scope === "all" || scope === "client") {
-			await this.options.store.update(this.options.target.key, ({ client: _dropped, ...rest }) => rest);
+			if (this.registered) this.registered = undefined;
+			else await this.options.store.update(this.options.target.key, ({ client: _dropped, ...rest }) => rest);
 		}
 		if (scope === "all" || scope === "verifier") this.verifier = undefined;
 	}

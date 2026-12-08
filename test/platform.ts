@@ -21,6 +21,8 @@ function SNAPSHOT_DESCRIPTION(name: string): string {
 }
 
 export const TOKEN = "test-token";
+/** The client id /register gives a client registered for the authorization code grant. */
+export const REGISTERED_CLIENT = "test-client";
 
 export type Platform = {
 	url: string;
@@ -28,8 +30,11 @@ export type Platform = {
 	listCount: () => number;
 	/** Refresh tokens presented to the token endpoint, in order. */
 	refreshes: string[];
-	/** Issues a refresh token the token endpoint accepts once. */
-	issueRefreshToken: () => string;
+	/**
+	 * Issues a refresh token the token endpoint accepts once, and only from the
+	 * client it was issued to (by default the one /register names for the code flow).
+	 */
+	issueRefreshToken: (clientId?: string) => string;
 	/** The `resource` parameter of each refresh request. */
 	refreshResources: (string | null)[];
 	/** Client registrations received. */
@@ -266,8 +271,13 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 	const calls: Platform["calls"] = [];
 	const refreshes: string[] = [];
 	const refreshResources: (string | null)[] = [];
-	/** Refresh tokens not yet used; each works once, as the platform rotates them. */
-	const liveRefreshTokens = new Set<string>();
+	/**
+	 * Refresh tokens not yet used, with the client each was issued to; each works
+	 * once and only for that client, as the platform rotates and binds them.
+	 */
+	const liveRefreshTokens = new Map<string, string>();
+	/** Authorization codes not yet exchanged, with what /authorize was given. */
+	const codes = new Map<string, { clientId: string; redirectUri: string; challenge: string }>();
 	const accessTokens = new Set([TOKEN]);
 	let issued = 0;
 	let lists = 0;
@@ -279,10 +289,21 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 	const deviceClients = new Set<string>();
 	let outage = false;
 	let origin = "";
-	const issueRefreshToken = () => {
+	const issueRefreshToken = (clientId = REGISTERED_CLIENT) => {
 		const token = `refresh-${++issued}`;
-		liveRefreshTokens.add(token);
+		liveRefreshTokens.set(token, clientId);
 		return token;
+	};
+	const issueTokens = (response: import("node:http").ServerResponse, clientId: string) => {
+		const access = `access-${issued + 1}`;
+		accessTokens.add(access);
+		return json(response, 200, {
+			access_token: access,
+			token_type: "Bearer",
+			expires_in: 3600,
+			refresh_token: issueRefreshToken(clientId),
+			scope: "ordering offline_access",
+		});
 	};
 
 	const handle = async (request: IncomingMessage, response: import("node:http").ServerResponse) => {
@@ -312,7 +333,7 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 			registrationBodies.push(metadata);
 			// As the platform: a client gets the device grant only if it asks for it.
 			const forDevice = (metadata.grant_types as string[] | undefined)?.includes(DEVICE_GRANT);
-			const clientId = forDevice ? `device-client-${registered}` : "test-client";
+			const clientId = forDevice ? `device-client-${registered}` : REGISTERED_CLIENT;
 			if (forDevice) deviceClients.add(clientId);
 			return json(response, 201, { ...metadata, client_id: clientId });
 		}
@@ -331,41 +352,57 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 				interval: options.device.interval ?? 5,
 			});
 		}
+		if (path === "/authorize") {
+			// The user consents at once: the browser is sent back with a code.
+			const query = new URL(request.url ?? "/", "http://x").searchParams;
+			const redirectUri = query.get("redirect_uri") ?? "";
+			const code = `code-${codes.size + 1}-${Date.now()}`;
+			codes.set(code, { clientId: query.get("client_id") ?? "", redirectUri, challenge: query.get("code_challenge") ?? "" });
+			const back = new URL(redirectUri);
+			back.searchParams.set("code", code);
+			back.searchParams.set("state", query.get("state") ?? "");
+			response.writeHead(302, { location: back.href }).end();
+			return;
+		}
 		if (path === "/token") {
 			if (outage) return json(response, 503, { error: "temporarily_unavailable" });
 			const params = await form(request);
+			const clientId = params.get("client_id") ?? "";
+			if (params.get("grant_type") === "authorization_code") {
+				const granted = codes.get(params.get("code") ?? "");
+				codes.delete(params.get("code") ?? "");
+				const challenge = createHash("sha256")
+					.update(params.get("code_verifier") ?? "")
+					.digest("base64url");
+				if (
+					!granted ||
+					granted.clientId !== clientId ||
+					granted.redirectUri !== params.get("redirect_uri") ||
+					granted.challenge !== challenge
+				) {
+					return json(response, 400, { error: "invalid_grant" });
+				}
+				return issueTokens(response, clientId);
+			}
 			if (params.get("grant_type") === DEVICE_GRANT) {
 				devicePolls.push(Object.fromEntries(params));
 				const answer = deviceAnswers.shift() ?? "approve";
 				if (params.get("device_code") !== DEVICE_CODE) return json(response, 400, { error: "invalid_grant" });
 				if (answer !== "approve") return json(response, 400, { error: answer, error_description: `the answer is ${answer}` });
-				const access = `access-${issued + 1}`;
-				accessTokens.add(access);
-				return json(response, 200, {
-					access_token: access,
-					token_type: "Bearer",
-					expires_in: 3600,
-					refresh_token: issueRefreshToken(),
-					scope: "ordering offline_access",
-				});
+				return issueTokens(response, clientId);
 			}
 			const presented = params.get("refresh_token") ?? "";
 			refreshes.push(presented);
 			refreshResources.push(params.get("resource"));
 			// Slow enough that two processes refreshing at once overlap.
 			await new Promise((ok) => setTimeout(ok, 50));
-			if (params.get("grant_type") !== "refresh_token" || !liveRefreshTokens.delete(presented)) {
+			// A refresh token works once, and only for the client it was issued to.
+			const boundTo = liveRefreshTokens.get(presented);
+			if (params.get("grant_type") !== "refresh_token" || boundTo === undefined || boundTo !== clientId) {
 				return json(response, 400, { error: "invalid_grant" });
 			}
-			const access = `access-${issued + 1}`;
-			accessTokens.add(access);
-			return json(response, 200, {
-				access_token: access,
-				token_type: "Bearer",
-				expires_in: 3600,
-				refresh_token: issueRefreshToken(),
-				scope: "ordering offline_access",
-			});
+			liveRefreshTokens.delete(presented);
+			return issueTokens(response, clientId);
 		}
 		if (path !== "/mcp") {
 			response.writeHead(404).end();

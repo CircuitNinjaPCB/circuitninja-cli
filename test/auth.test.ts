@@ -5,10 +5,10 @@ import { join } from "node:path";
 
 import { CredentialStore } from "../src/store";
 import { resolveTarget } from "../src/target";
-import { startPlatform } from "./platform";
+import { DEVICE_GRANT, REGISTERED_CLIENT, startPlatform } from "./platform";
 
 import { CliOAuthProvider, login, refreshSignIn, startLoopbackReceiver } from "../src/auth";
-import { CliError } from "../src/errors";
+import { CliError, ErrorKind } from "../src/errors";
 
 test("the loopback receiver resolves with the code of a matching redirect", async () => {
 	const receiver = await startLoopbackReceiver("state-1");
@@ -102,6 +102,108 @@ test("during +login a refused client is forgotten, and the previous tokens stay"
 	} finally {
 		await rm(home, { recursive: true, force: true });
 	}
+});
+
+/** What `+login --device` stores: a client registered for the device grant, and its tokens. */
+const DEVICE_CLIENT = { client_id: "device-client-1", grant_types: [DEVICE_GRANT, "refresh_token"], token_endpoint_auth_method: "none" };
+
+async function withDeviceSignIn(
+	work: (context: {
+		platform: Awaited<ReturnType<typeof startPlatform>>;
+		store: CredentialStore;
+		target: ReturnType<typeof resolveTarget>;
+		tokens: { access_token: string; token_type: string; refresh_token: string };
+	}) => Promise<void>
+): Promise<void> {
+	const platform = await startPlatform();
+	const home = await mkdtemp(join(tmpdir(), "circuitninja-auth-"));
+	try {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: home });
+		const target = resolveTarget(undefined, { CIRCUITNINJA_URL: platform.url });
+		const tokens = { access_token: "device-access", token_type: "Bearer", refresh_token: platform.issueRefreshToken(DEVICE_CLIENT.client_id) };
+		await store.update(target.key, () => ({ client: DEVICE_CLIENT, tokens, expiresAt: 0 }));
+		await work({ platform, store, target, tokens });
+	} finally {
+		await platform.close();
+		await rm(home, { recursive: true, force: true });
+	}
+}
+
+test("the test platform refreshes a token only for the client it was issued to", async () => {
+	await withDeviceSignIn(async ({ store, target }) => {
+		await store.update(target.key, (current) => ({ ...current, client: { client_id: REGISTERED_CLIENT } }));
+		const failure = await refreshSignIn(store, target).catch((error: CliError) => error);
+		expect((failure as CliError).code).toBe("NOT_SIGNED_IN");
+		expect((await store.get(target.key)).tokens).toBeUndefined();
+	});
+	await withDeviceSignIn(async ({ store, target }) => {
+		expect(await refreshSignIn(store, target)).toMatch(/^access-/);
+		expect((await store.get(target.key)).client).toEqual(DEVICE_CLIENT);
+	});
+});
+
+/** The user declines on the platform's page: the browser returns with an error. */
+const decline = async (url: URL) => {
+	const back = new URL(url.searchParams.get("redirect_uri") ?? "");
+	back.searchParams.set("error", "access_denied");
+	back.searchParams.set("state", url.searchParams.get("state") ?? "");
+	setTimeout(() => void fetch(back), 10);
+};
+
+test.each([
+	[
+		"there is no browser",
+		() => {
+			throw new CliError(ErrorKind.AUTH, "NO_BROWSER", "No browser on this machine.");
+		},
+	],
+	["the user declines", decline],
+	["it times out", () => {}],
+] as const)("a +login that fails after registering a client keeps a device sign-in working (%s)", async (_case, onAuthorizationUrl) => {
+	await withDeviceSignIn(async ({ platform, store, target, tokens }) => {
+		const failure = await login(store, target, onAuthorizationUrl as (url: URL) => Promise<void>, 300).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(CliError);
+		expect(platform.registrations()).toBe(1);
+		expect(await store.get(target.key)).toEqual({ client: DEVICE_CLIENT, tokens, expiresAt: 0 });
+		// The kept sign-in still refreshes: its token and its client belong together.
+		expect(await refreshSignIn(store, target)).toMatch(/^access-/);
+	});
+});
+
+test("a refused client this +login registered is forgotten in memory, and the stored one stays", async () => {
+	await withDeviceSignIn(async ({ store, target, tokens }) => {
+		const provider = new CliOAuthProvider({
+			store,
+			target,
+			interactive: { redirectUrl: "http://127.0.0.1:1/callback", state: "s", onAuthorizationUrl: () => {} },
+		});
+		provider.saveClientInformation({ client_id: "fresh" });
+		expect(await provider.clientInformation()).toMatchObject({ client_id: "fresh" });
+		await provider.invalidateCredentials("client");
+		expect(await provider.clientInformation()).toBeUndefined();
+		expect(await store.get(target.key)).toEqual({ client: DEVICE_CLIENT, tokens, expiresAt: 0 });
+	});
+});
+
+test("a +login that finishes stores its new client together with its tokens", async () => {
+	await withDeviceSignIn(async ({ store, target }) => {
+		const writes: string[] = [];
+		const update = store.update.bind(store);
+		store.update = async (key, change) => {
+			writes.push(key);
+			return update(key, change);
+		};
+		// The browser follows the platform's consent redirect back to the CLI's port.
+		await login(store, target, async (url) => {
+			setTimeout(() => void fetch(url), 10);
+		});
+		expect(writes).toEqual([target.key]);
+		const stored = await store.get(target.key);
+		expect(stored.client?.client_id).toBe(REGISTERED_CLIENT);
+		expect(stored.tokens?.access_token).toMatch(/^access-/);
+		await update(target.key, (current) => ({ ...current, expiresAt: 0 }));
+		expect(await refreshSignIn(store, target)).toMatch(/^access-/);
+	});
 });
 
 test("a refresh gives up after its whole time budget, not after each request's", async () => {

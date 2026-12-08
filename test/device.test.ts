@@ -8,7 +8,7 @@ import { main } from "../src/cli";
 import { ExitCode } from "../src/errors";
 import { CredentialStore } from "../src/store";
 import { resolveTarget } from "../src/target";
-import { DEVICE_CODE, DEVICE_GRANT, type Platform, type PlatformOptions, startPlatform } from "./platform";
+import { DEVICE_CODE, DEVICE_GRANT, type Platform, type PlatformOptions, REGISTERED_CLIENT, startPlatform } from "./platform";
 
 let home: string;
 beforeEach(async () => {
@@ -149,6 +149,30 @@ describe("+login --device", () => {
 			const stored = await store.get(keyOf(platform));
 			expect(stored.tokens?.access_token).toBe("previous");
 			expect((stored.client as { client_id: string }).client_id).toBe("test-client");
+		});
+	});
+
+	test.each([
+		["is denied", ["access_denied"], undefined, "DEVICE_DENIED"],
+		["expires", ["expired_token"], undefined, "DEVICE_EXPIRED"],
+		["is refused", ["invalid_grant"], undefined, "DEVICE_FAILED"],
+		["is cancelled", ["authorization_pending"], (cancel: () => void) => cancel(), "DEVICE_CANCELLED"],
+	] as const)("a +login --device that %s keeps a browser sign-in working", async (_case, answers, interrupt, code) => {
+		await withDevice({ answers: [...answers] }, async (platform) => {
+			const store = storeFor(platform);
+			const signIn = {
+				client: { client_id: REGISTERED_CLIENT },
+				tokens: { access_token: "browser-access", token_type: "Bearer", refresh_token: platform.issueRefreshToken(REGISTERED_CLIENT) },
+				expiresAt: 0,
+			};
+			await store.update(keyOf(platform), () => signIn);
+			const outcome = await device(platform, { interrupt });
+			expect(errorOf(outcome).code).toBe(code);
+			// It registered a client of its own for the device grant, and kept it in memory.
+			expect(platform.registrations()).toBe(1);
+			expect(await store.get(keyOf(platform))).toEqual(signIn);
+			const target = resolveTarget(undefined, environ(platform));
+			expect(await refreshSignIn(store, target)).toMatch(/^access-/);
 		});
 	});
 
