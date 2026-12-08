@@ -104,6 +104,31 @@ test("during +login a refused client is forgotten, and the previous tokens stay"
 	}
 });
 
+test("+login does not reuse a stored client registered without the authorization code grant", async () => {
+	const home = await mkdtemp(join(tmpdir(), "circuitninja-auth-"));
+	try {
+		const store = new CredentialStore({ XDG_CONFIG_HOME: home });
+		const target = resolveTarget(undefined, { CIRCUITNINJA_URL: "http://127.0.0.1:9" });
+		const provider = new CliOAuthProvider({
+			store,
+			target,
+			interactive: { redirectUrl: "http://127.0.0.1:1/callback", state: "s", onAuthorizationUrl: () => {} },
+		});
+		// As an earlier CLI stored it: a client with no redirect, for another grant.
+		await store.update(target.key, () => ({
+			client: { client_id: "other-grant", grant_types: ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"] },
+		}));
+		expect(await provider.clientInformation()).toBeUndefined();
+		await store.update(target.key, () => ({ client: { client_id: "code-client", grant_types: ["authorization_code", "refresh_token"] } }));
+		expect(await provider.clientInformation()).toMatchObject({ client_id: "code-client" });
+		// RFC 7591: a client that names no grant has the authorization code grant.
+		await store.update(target.key, () => ({ client: { client_id: "default-grant" } }));
+		expect(await provider.clientInformation()).toMatchObject({ client_id: "default-grant" });
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
 test("a refresh gives up after its whole time budget, not after each request's", async () => {
 	// Each of the refresh's requests is quick enough alone; together they pass the budget.
 	const platform = await startPlatform({ slowAuthMs: 60 });

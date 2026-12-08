@@ -11,7 +11,6 @@ import snapshot from "../schema/tools.json";
 import { checkArguments, describeFlags, type InputSources, type JsonSchema, toolArguments } from "./arguments";
 import { assertFits } from "./drift";
 import { login, printable } from "./auth";
-import { deviceLogin } from "./device";
 import { CLI_VERSION, callFailure, Connection, connectionFailure } from "./connection";
 import { CliError, ErrorKind, ExitCode, type ExitCodeValue, toolRefusal, usage } from "./errors";
 import { guideOf, guideText, skillDocument } from "./skill";
@@ -33,10 +32,6 @@ export type Io = {
 	/** Opens a URL in the user's browser; false when there is none. */
 	openBrowser: (url: string) => Promise<boolean>;
 	now?: () => number;
-	/** Waits; ends early when the signal aborts. Real time unless a test supplies its own. */
-	sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
-	/** Runs the handler on Ctrl-C until the returned function is called. Absent: Ctrl-C ends the process. */
-	onInterrupt?: (handler: () => void) => () => void;
 };
 
 type Globals = {
@@ -45,7 +40,6 @@ type Globals = {
 	help: boolean;
 	env: string | undefined;
 	noBrowser: boolean;
-	device: boolean;
 };
 
 const HELP = `circuitninja ${CLI_VERSION}: CircuitNinja from the command line.
@@ -54,7 +48,7 @@ Usage:
   circuitninja <command> [flags]
 
 Commands:
-  +login [--device] [--no-browser]   Sign in. --device: no browser here; answer a code on any device.
+  +login [--no-browser]              Sign in through the browser. No browser here: set CIRCUITNINJA_TOKEN.
   +logout                            Forget the stored sign-in.
   +upload <file> --order <order> [--item <item>]
                                      Upload a Gerber archive to an order.
@@ -76,7 +70,7 @@ Contract: https://github.com/CircuitNinjaPCB/circuitninja-cli/blob/main/docs/con
 
 /** Splits off the flags the CLI owns; everything else belongs to the command. */
 function splitGlobals(argv: string[]): { globals: Globals; rest: string[] } {
-	const globals: Globals = { json: false, dryRun: false, help: false, env: undefined, noBrowser: false, device: false };
+	const globals: Globals = { json: false, dryRun: false, help: false, env: undefined, noBrowser: false };
 	const rest: string[] = [];
 	for (let index = 0; index < argv.length; index++) {
 		const token = argv[index] ?? "";
@@ -84,7 +78,6 @@ function splitGlobals(argv: string[]): { globals: Globals; rest: string[] } {
 		else if (token === "--dry-run") globals.dryRun = true;
 		else if (token === "--help" || token === "-h") globals.help = true;
 		else if (token === "--no-browser") globals.noBrowser = true;
-		else if (token === "--device") globals.device = true;
 		else if (token === "--env") {
 			globals.env = argv[++index];
 			if (!globals.env) throw usage("--env needs a value.");
@@ -223,7 +216,7 @@ class Runner {
 		}
 		switch (command) {
 			case "+login":
-				return this.login();
+				return this.login(args);
 			case "+upload":
 				return this.upload(args);
 			case "+pay":
@@ -387,18 +380,10 @@ class Runner {
 		});
 	}
 
-	private async login(): Promise<void> {
+	private async login(argv: string[]): Promise<void> {
+		const { positionals } = parseCommand(argv, {}, LOGIN_USAGE);
+		if (positionals.length > 0) throw usage(`Unexpected argument '${positionals[0]}'.\n${LOGIN_USAGE}`);
 		await this.store.setAsideDamaged();
-		if (this.globals.device) {
-			await deviceLogin(this.store, this.target, {
-				show: (text) => this.io.stderr(text),
-				now: this.io.now,
-				sleep: this.io.sleep,
-				onInterrupt: this.io.onInterrupt,
-			});
-			this.print({ signed_in: true, environment: this.target.key }, `Signed in to ${this.target.mcpUrl.origin}.`);
-			return;
-		}
 		await login(this.store, this.target, async (url) => {
 			if (this.globals.noBrowser) {
 				this.io.stderr(`Open this link on this machine to sign in:\n${printable(url.href)}`);
@@ -408,8 +393,8 @@ class Runner {
 				throw new CliError(
 					ErrorKind.AUTH,
 					"NO_BROWSER",
-					"No browser on this machine. Run `circuitninja +login --device` and answer the code on any device, " +
-						"run `circuitninja +login --no-browser` and open the link where 127.0.0.1 is this machine, or set CIRCUITNINJA_TOKEN."
+					"No browser on this machine. Run `circuitninja +login --no-browser` and open the link where 127.0.0.1 is this machine, " +
+						"or set CIRCUITNINJA_TOKEN."
 				);
 			}
 			this.io.stderr(`Opened the browser to sign in. If it did not open, visit:\n${printable(url.href)}`);
@@ -418,12 +403,13 @@ class Runner {
 	}
 }
 
+const LOGIN_USAGE = "Usage: circuitninja +login [--no-browser]";
 const UPLOAD_USAGE = "Usage: circuitninja +upload <file> --order <order> [--item <item>]";
 const PAY_USAGE = "Usage: circuitninja +pay <order> [--no-browser]";
 
 /** The usage `--help` prints for each command the CLI owns. */
 const COMMAND_USAGE: Record<string, string> = {
-	"+login": "Usage: circuitninja +login [--device] [--no-browser]",
+	"+login": LOGIN_USAGE,
 	"+logout": "Usage: circuitninja +logout",
 	"+upload": UPLOAD_USAGE,
 	"+pay": PAY_USAGE,

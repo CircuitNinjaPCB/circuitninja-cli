@@ -38,10 +38,14 @@ Hand-written commands start with `+`, so a server tool can never shadow one:
 
 | Command | Does |
 | --- | --- |
-| `+login [--device]` | Signs in; see [Sign-In](#sign-in). |
+| `+login [--no-browser]` | Signs in; see [Sign-In](#sign-in). |
 | `+logout` | Forgets the stored token. |
 | `+upload <file> --order <order> [--item <item>]` | Uploads a Gerber archive from disk through `upload_gerber`; see [Upload And Pay](#upload-and-pay). |
 | `+pay <order>` | Prints the payment page of an order and opens it when a browser is available; see [Upload And Pay](#upload-and-pay). |
+
+A hand-written command takes only the arguments and flags its usage names,
+besides the CLI's own flags. Any other flag or argument fails before any
+request, with exit code `2` and code `USAGE`, and the message names it.
 
 Discovery commands:
 
@@ -89,7 +93,7 @@ stale when the platform changes. The binary carries the same file for
   or a value the schema refuses fails before any request, with exit code `2`.
 - `--dry-run` checks the input and prints the request without sending it.
 - The CLI's own flags (`--json`, `--env`, `--dry-run`, `--help`, `-h`,
-  `--no-browser`, `--device`) are read anywhere on the line. A value that
+  `--no-browser`) are read anywhere on the line. A value that
   starts with `--` is written `--flag=--value`.
 
 ## Output
@@ -144,50 +148,27 @@ stale when the platform changes. The binary carries the same file for
 The client registers itself (dynamic client registration) and asks for the
 `ordering` scope.
 
-- **Browser on this machine:** authorization code with PKCE (S256), redirect
-  to `http://127.0.0.1:<port>/callback` on a port the system picks. The port
-  stays open until the token exchange ends, so a repeated redirect still gets
-  the signed-in page. A request to that port without the sign-in's `state` is
-  answered and ignored. `--no-browser` prints the link instead of opening it,
-  for a browser on the same machine. The sign-in waits five minutes. An
-  abandoned or failed `+login` keeps the previous sign-in.
-- **Device code** (`--device`), for machines without a browser (SSH, sandbox,
-  CI): the device authorization grant (RFC 8628). The CLI never opens a
-  browser and listens on no port. It asks for the same scope
-  (`ordering offline_access`), prints to stderr the verification URL, the user
-  code grouped as `ABCD-EFGH`, and the link with the code filled in, then
-  polls the token endpoint every `interval` seconds until the user answers or
-  `expires_in` runs out. `slow_down` adds 5 seconds to the interval for the
-  rest of the poll. Ctrl-C ends the wait and changes nothing. The endpoints
-  come from the authorization server's metadata
-  (`device_authorization_endpoint`, `token_endpoint`). A poll that cannot
-  reach the server, or that gets a server error, ends the sign-in with exit
-  `4`, retryable.
+Sign-in uses the authorization code grant with PKCE (S256) and a redirect to
+`http://127.0.0.1:<port>/callback` on a port the system picks, so the browser
+must run on the same machine as the CLI.
 
-  The device grant needs a client registered for it; a client registered for
-  the code flow alone is refused with `unauthorized_client`. Each flow reuses
-  the stored client only when it was registered for that flow's grant, and
-  registers afresh otherwise. The new client is stored together with the new
-  tokens, so an abandoned `+login --device` changes nothing. Refresh needs
+- The port stays open until the token exchange ends, so a repeated redirect
+  still gets the signed-in page. A request to that port without the sign-in's
+  `state` is answered and ignored.
+- `--no-browser` prints the link instead of opening it, for a browser on the
+  same machine.
+- The sign-in waits five minutes. An abandoned or failed `+login` keeps the
+  previous sign-in.
+- `+login` reuses the stored client only when it was registered for the
+  authorization code grant, and registers afresh otherwise. Refresh needs
   only the client that issued the tokens.
+- The CLI opens the browser itself. When it cannot (no display, no opener), it
+  stops at once with exit code `3` and code `NO_BROWSER`, naming the ways in:
+  `--no-browser` or `CIRCUITNINJA_TOKEN`.
 
-  Outcomes, all exit `3` unless noted:
-
-  | Code | When | Message tells the user to |
-  | --- | --- | --- |
-  | `DEVICE_DENIED` | The user denied the request. | Run `+login --device` again if that was a mistake. |
-  | `DEVICE_EXPIRED` | The code expired before an answer. | Run `+login --device` again and answer within the time shown. |
-  | `DEVICE_CANCELLED` | Ctrl-C. | Nothing was changed. |
-  | `DEVICE_FAILED` | The platform refused the request itself (`invalid_grant`, `invalid_client`, `invalid_request`, `invalid_scope`, `invalid_target`). | Run `+login --device` again. |
-  | `DEVICE_FLOW_UNAVAILABLE` | The platform's metadata lists no device authorization endpoint. | Use a machine with a browser, or `CIRCUITNINJA_TOKEN`. |
-
-  The success result is the one the browser flow prints.
-
-The CLI opens the browser itself. When it cannot (no display, no opener), it
-stops at once with exit code `3` and code `NO_BROWSER`, naming the ways in:
-`--no-browser`, `--device`, or `CIRCUITNINJA_TOKEN`. It never switches to the
-device flow on its own. Both flows give the same token; the user revokes it in
-the platform's settings like any other connected agent.
+The CLI has no sign-in without a browser. On a machine without one (SSH,
+sandbox, CI), set `CIRCUITNINJA_TOKEN` (see [Tokens](#tokens)). The user
+revokes a token in the platform's settings like any other connected agent.
 
 ## Tokens
 

@@ -40,7 +40,7 @@ again to upgrade. Options: [Install](docs/contract.md#install).
 ## Quick start
 
 ```sh
-# Sign in once, in the browser (no browser here: +login --device)
+# Sign in once, in the browser (no browser here: set CIRCUITNINJA_TOKEN)
 circuitninja +login
 
 # The ordering steps and every tool, then one tool's flags

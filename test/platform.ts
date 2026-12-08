@@ -34,12 +34,6 @@ export type Platform = {
 	refreshResources: (string | null)[];
 	/** Client registrations received. */
 	registrations: () => number;
-	/** The JSON bodies of the registrations, in order. */
-	registrationBodies: Record<string, unknown>[];
-	/** The bodies of the device authorization requests, in order. */
-	deviceStarts: Record<string, unknown>[];
-	/** The device_code polls received, as the form fields they carried. */
-	devicePolls: Record<string, string>[];
 	/** Makes the token endpoint answer 503, as during an outage. */
 	tokenOutage: (on: boolean) => void;
 	close: () => Promise<void>;
@@ -70,17 +64,7 @@ export type PlatformOptions = {
 	unauthorizedCalls?: boolean;
 	/** Delays each OAuth metadata and token answer by this many ms, as on a slow network. */
 	slowAuthMs?: number;
-	/**
-	 * Serves RFC 8628 device sign-in. `answers` is what the token endpoint says
-	 * to each poll in turn (an OAuth error code, or "approve"); once it runs
-	 * out the next poll is approved.
-	 */
-	device?: { answers?: string[]; expiresIn?: number; interval?: number };
 };
-
-export const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
-export const DEVICE_CODE = "device-secret-code";
-export const USER_CODE = "ABCDEFGH";
 
 /** As the platform's ordering tools take an order: its uid or pretty id. */
 const OrderRef = z
@@ -272,11 +256,6 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 	let issued = 0;
 	let lists = 0;
 	let registered = 0;
-	const registrationBodies: Record<string, unknown>[] = [];
-	const deviceStarts: Record<string, unknown>[] = [];
-	const devicePolls: Record<string, string>[] = [];
-	const deviceAnswers = [...(options.device?.answers ?? [])];
-	const deviceClients = new Set<string>();
 	let outage = false;
 	let origin = "";
 	const issueRefreshToken = () => {
@@ -300,7 +279,6 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 				authorization_endpoint: `${origin}/authorize`,
 				token_endpoint: `${origin}/token`,
 				registration_endpoint: `${origin}/register`,
-				...(options.device && { device_authorization_endpoint: `${origin}/device/code` }),
 				response_types_supported: ["code"],
 				code_challenge_methods_supported: ["S256"],
 				token_endpoint_auth_methods_supported: ["none"],
@@ -309,46 +287,11 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 		if (path === "/register") {
 			registered++;
 			const metadata = (await body(request)) as Record<string, unknown>;
-			registrationBodies.push(metadata);
-			// As the platform: a client gets the device grant only if it asks for it.
-			const forDevice = (metadata.grant_types as string[] | undefined)?.includes(DEVICE_GRANT);
-			const clientId = forDevice ? `device-client-${registered}` : "test-client";
-			if (forDevice) deviceClients.add(clientId);
-			return json(response, 201, { ...metadata, client_id: clientId });
-		}
-		if (path === "/device/code" && options.device) {
-			const start = (await body(request)) as Record<string, unknown>;
-			deviceStarts.push(start);
-			if (!deviceClients.has(String(start.client_id))) {
-				return json(response, 400, { error: "invalid_client", error_description: "client is not registered for the device grant" });
-			}
-			return json(response, 200, {
-				device_code: DEVICE_CODE,
-				user_code: USER_CODE,
-				verification_uri: `${origin}/app/device`,
-				verification_uri_complete: `${origin}/app/device?user_code=${USER_CODE}`,
-				expires_in: options.device.expiresIn ?? 600,
-				interval: options.device.interval ?? 5,
-			});
+			return json(response, 201, { ...metadata, client_id: "test-client" });
 		}
 		if (path === "/token") {
 			if (outage) return json(response, 503, { error: "temporarily_unavailable" });
 			const params = await form(request);
-			if (params.get("grant_type") === DEVICE_GRANT) {
-				devicePolls.push(Object.fromEntries(params));
-				const answer = deviceAnswers.shift() ?? "approve";
-				if (params.get("device_code") !== DEVICE_CODE) return json(response, 400, { error: "invalid_grant" });
-				if (answer !== "approve") return json(response, 400, { error: answer, error_description: `the answer is ${answer}` });
-				const access = `access-${issued + 1}`;
-				accessTokens.add(access);
-				return json(response, 200, {
-					access_token: access,
-					token_type: "Bearer",
-					expires_in: 3600,
-					refresh_token: issueRefreshToken(),
-					scope: "ordering offline_access",
-				});
-			}
 			const presented = params.get("refresh_token") ?? "";
 			refreshes.push(presented);
 			refreshResources.push(params.get("resource"));
@@ -431,9 +374,6 @@ export async function startPlatform(options: PlatformOptions = {}): Promise<Plat
 		refreshResources,
 		issueRefreshToken,
 		registrations: () => registered,
-		registrationBodies,
-		deviceStarts,
-		devicePolls,
 		tokenOutage: (on) => {
 			outage = on;
 		},

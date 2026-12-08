@@ -194,10 +194,32 @@ describe("sign-in", () => {
 		expect(JSON.parse(result.stderr).message).toContain("CIRCUITNINJA_TOKEN");
 	});
 
-	test("--device says the platform does not serve it yet, exit 3", async () => {
-		const result = await run(["+login", "--device"], { token: null });
-		expect(result.code).toBe(ExitCode.AUTH);
-		expect(JSON.parse(result.stderr).code).toBe("DEVICE_FLOW_UNAVAILABLE");
+	test.each([["--device"], ["--code"], ["extra"]])("+login refuses %s like any unknown argument, exit 2, before any request", async (argument) => {
+		const before = platform.registrations();
+		const opened: string[] = [];
+		const result = await run(["+login", argument], {
+			token: null,
+			onOpen: async (url) => {
+				opened.push(url);
+				return true;
+			},
+		});
+		expect(result.code).toBe(ExitCode.USAGE);
+		const error = JSON.parse(result.stderr);
+		expect(error).toMatchObject({ code: "USAGE", retryable: false });
+		expect(error.message).toContain(argument);
+		expect(error.message).toContain("Usage: circuitninja +login [--no-browser]");
+		expect(opened).toEqual([]);
+		expect(platform.registrations()).toBe(before);
+	});
+
+	test("help names no flag +login refuses", async () => {
+		for (const argv of [["--help"], ["+login", "--help"]]) {
+			const result = await run(argv);
+			expect(result.code).toBe(ExitCode.OK);
+			expect(result.stdout).toContain("+login [--no-browser]");
+			expect(result.stdout).not.toContain("--device");
+		}
 	});
 
 	test("+logout removes the stored sign-in", async () => {
@@ -384,7 +406,8 @@ test("+login with no browser on this machine stops at once and names the ways in
 	const error = JSON.parse(result.stderr);
 	expect(error.code).toBe("NO_BROWSER");
 	expect(error.message).toContain("--no-browser");
-	expect(error.message).toContain("--device");
+	expect(error.message).toContain("CIRCUITNINJA_TOKEN");
+	expect(error.message).not.toContain("--device");
 });
 
 test("checking a schema with formats prints nothing beside the result", async () => {

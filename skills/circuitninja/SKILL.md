@@ -17,8 +17,8 @@ with `+` are the CLI's own.
    fields, including the fields inside array and object flags.
    `circuitninja get <tool>` prints its output schema too.
 3. Exit code 3 means not signed in: ask the user to run `circuitninja +login`.
-   In a sandbox or over SSH, the user runs `circuitninja +login --device` and
-   answers the code on any device, or sets `CIRCUITNINJA_TOKEN` instead.
+   Sign-in needs a browser on the same machine; in a sandbox, over SSH or in
+   CI, the user sets `CIRCUITNINJA_TOKEN` instead.
 
 ## Calling
 
