@@ -223,12 +223,13 @@ class Runner {
 		}
 		switch (command) {
 			case "+login":
-				return this.login();
+				return this.login(args);
 			case "+upload":
 				return this.upload(args);
 			case "+pay":
 				return this.pay(args);
 			case "+logout":
+				parseCommand(args, {}, LOGOUT_USAGE, 0);
 				await this.store.setAsideDamaged();
 				await this.store.forget(this.target.key);
 				this.print({ signed_out: true }, "Signed out.");
@@ -336,9 +337,9 @@ class Runner {
 	}
 
 	private async upload(argv: string[]): Promise<void> {
-		const { positionals, values } = parseCommand(argv, { order: { type: "string" }, item: { type: "string" } }, UPLOAD_USAGE);
+		const { positionals, values } = parseCommand(argv, { order: { type: "string" }, item: { type: "string" } }, UPLOAD_USAGE, 1);
 		const [path] = positionals;
-		if (positionals.length !== 1 || !path || !values.order) throw usage(UPLOAD_USAGE);
+		if (!path || !values.order) throw usage(UPLOAD_USAGE);
 		let bytes: Buffer;
 		try {
 			bytes = await readFile(path);
@@ -367,9 +368,8 @@ class Runner {
 	}
 
 	private async pay(argv: string[]): Promise<void> {
-		const { positionals } = parseCommand(argv, {}, PAY_USAGE);
-		const [order] = positionals;
-		if (positionals.length !== 1 || !order) throw usage(PAY_USAGE);
+		const [order] = parseCommand(argv, {}, PAY_USAGE, 1).positionals;
+		if (!order) throw usage(PAY_USAGE);
 		await this.withConnection(async (connection) => {
 			const answer = (await this.callFitting(connection, PAY, { order_id: order })) as AmountDue | undefined;
 			if (answer === undefined) return;
@@ -387,7 +387,9 @@ class Runner {
 		});
 	}
 
-	private async login(): Promise<void> {
+	private async login(argv: string[]): Promise<void> {
+		// --device and --no-browser are the CLI's own flags, split off before.
+		parseCommand(argv, {}, LOGIN_USAGE, 0);
 		await this.store.setAsideDamaged();
 		if (this.globals.device) {
 			await deviceLogin(this.store, this.target, {
@@ -418,13 +420,15 @@ class Runner {
 	}
 }
 
+const LOGIN_USAGE = "Usage: circuitninja +login [--device] [--no-browser]";
+const LOGOUT_USAGE = "Usage: circuitninja +logout";
 const UPLOAD_USAGE = "Usage: circuitninja +upload <file> --order <order> [--item <item>]";
 const PAY_USAGE = "Usage: circuitninja +pay <order> [--no-browser]";
 
 /** The usage `--help` prints for each command the CLI owns. */
 const COMMAND_USAGE: Record<string, string> = {
-	"+login": "Usage: circuitninja +login [--device] [--no-browser]",
-	"+logout": "Usage: circuitninja +logout",
+	"+login": LOGIN_USAGE,
+	"+logout": LOGOUT_USAGE,
 	"+upload": UPLOAD_USAGE,
 	"+pay": PAY_USAGE,
 	list: "Usage: circuitninja list",
@@ -448,16 +452,27 @@ type AmountDue = { invoice: { status: string } | null; payment_page_url: string 
 
 type CommandOptions = Record<string, { type: "string" | "boolean" }>;
 
-/** A hand-written command's own flags; anything else is a usage error. */
-function parseCommand(argv: string[], options: CommandOptions, usageText: string) {
+/**
+ * A hand-written command's own flags and at most `positionals` arguments;
+ * anything else is a usage error that names it. The CLI's own flags are split
+ * off before.
+ */
+function parseCommand(argv: string[], options: CommandOptions, usageText: string, positionals: number) {
+	const refuse = (message: string) => usage(`${message}\n${usageText}`);
+	// Unknown flags are named here: Node's own message suggests passing the
+	// flag after `--`, which this command would refuse as well.
+	const { tokens } = parseArgs({ args: argv, options, allowPositionals: true, strict: false, tokens: true });
+	const unknown = tokens.find((token) => token.kind === "option" && !Object.hasOwn(options, token.name));
+	if (unknown?.kind === "option") throw refuse(`Unknown flag '${unknown.rawName}'.`);
+	let parsed: { positionals: string[]; values: Record<string, string | undefined> };
 	try {
-		return parseArgs({ args: argv, options, allowPositionals: true, strict: true }) as {
-			positionals: string[];
-			values: Record<string, string | undefined>;
-		};
+		parsed = parseArgs({ args: argv, options, allowPositionals: true, strict: true }) as typeof parsed;
 	} catch (error) {
-		throw usage(`${error instanceof Error ? error.message : String(error)}\n${usageText}`);
+		throw refuse(error instanceof Error ? error.message : String(error));
 	}
+	const extra = parsed.positionals[positionals];
+	if (extra !== undefined) throw refuse(`Unexpected argument '${extra}'.`);
+	return parsed;
 }
 
 function reportError(io: Io, error: CliError, asJson: boolean): void {

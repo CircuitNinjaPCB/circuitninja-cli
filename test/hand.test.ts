@@ -105,6 +105,9 @@ describe("+upload", () => {
 		expect((await run(["+upload", board])).code).toBe(ExitCode.USAGE);
 		expect((await run(["+upload", "--order", "ORD-7"])).code).toBe(ExitCode.USAGE);
 		expect((await run(["+upload", board, "--order", "ORD-7", "--colour", "red"])).code).toBe(ExitCode.USAGE);
+		const flagsFirst = await run(["--json", "+upload", "--order", "ORD-7", board, "--dry-run"]);
+		expect(flagsFirst.code).toBe(ExitCode.OK);
+		expect(JSON.parse(flagsFirst.stdout).tool).toBe("upload_gerber");
 		expect(platform.calls).toEqual([]);
 	});
 
@@ -201,6 +204,17 @@ describe("+pay", () => {
 		const result = await run(["+pay", "PAY-1"], { tty: true });
 		expect(result.stdout).toContain("https://pay.example.test/invoices/1");
 		expect(result.stdout).toContain("AWAITING_PAYMENT");
+	});
+
+	test.each([
+		[["--json", "+pay", "PAY-1", "--no-browser"]],
+		[["+pay", "--no-browser", "PAY-1", "--json"]],
+		[["--no-browser", "+pay", "PAY-1"]],
+	])("the CLI's own flags anywhere on the line still pay: %p", async (argv) => {
+		const result = await run(argv);
+		expect(result.code).toBe(ExitCode.OK);
+		expect(JSON.parse(result.stdout).payment_page_url).toBe("https://pay.example.test/invoices/1");
+		expect(result.opened).toEqual([]);
 	});
 
 	test("--no-browser only prints, and a browser that does not open is no failure", async () => {

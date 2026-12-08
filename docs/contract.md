@@ -88,6 +88,10 @@ stale when the platform changes. The binary carries the same file for
   the tool's input schema: an unknown flag or field, a missing required field,
   or a value the schema refuses fails before any request, with exit code `2`.
 - `--dry-run` checks the input and prints the request without sending it.
+- A hand-written `+` command takes only the arguments and flags its usage
+  names, besides the CLI's own flags. Anything else fails before any request
+  with exit code `2` and code `USAGE`; the message names it and the command's
+  usage, and the stored sign-in is untouched.
 - The CLI's own flags (`--json`, `--env`, `--dry-run`, `--help`, `-h`,
   `--no-browser`, `--device`) are read anywhere on the line. A value that
   starts with `--` is written `--flag=--value`.
@@ -150,7 +154,8 @@ The client registers itself (dynamic client registration) and asks for the
   the signed-in page. A request to that port without the sign-in's `state` is
   answered and ignored. `--no-browser` prints the link instead of opening it,
   for a browser on the same machine. The sign-in waits five minutes. An
-  abandoned or failed `+login` keeps the previous sign-in.
+  abandoned or failed `+login` keeps the previous sign-in: a client it
+  registers is stored only together with the tokens that sign-in brings.
 - **Device code** (`--device`), for machines without a browser (SSH, sandbox,
   CI): the device authorization grant (RFC 8628). The CLI never opens a
   browser and listens on no port. It asks for the same scope
@@ -229,8 +234,10 @@ token already refreshed by another uses the new one.
   it.
 - A credentials file the CLI cannot read or write exits `3`, names the file
   and the system's error code, and is not `retryable`.
-- A `+login` whose client the server refuses forgets that client, so the next
-  `+login` registers again.
+- A `+login` whose stored client the server refuses forgets that client, so
+  the next `+login` registers again. A client the same `+login` registered and
+  the server refuses is forgotten from memory only; the stored client and its
+  tokens stay.
 
 ## Upload And Pay
 

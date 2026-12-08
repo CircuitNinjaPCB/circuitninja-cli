@@ -200,6 +200,53 @@ describe("sign-in", () => {
 		expect(JSON.parse(result.stderr).code).toBe("DEVICE_FLOW_UNAVAILABLE");
 	});
 
+	test.each([
+		["+login", "--code", ["+login", "--code"]],
+		["+login", "extra-arg", ["+login", "extra-arg"]],
+		["+login", "--bogus", ["+login", "--device", "--bogus"]],
+		["+logout", "--bogus", ["+logout", "--bogus"]],
+		["+logout", "extra-arg", ["+logout", "extra-arg"]],
+		["+upload", "--bogus", ["+upload", "board.zip", "--order", "O1", "--bogus"]],
+		["+upload", "extra-arg", ["+upload", "board.zip", "extra-arg", "--order", "O1"]],
+		["+pay", "--bogus", ["+pay", "PAY-1", "--bogus"]],
+		["+pay", "extra-arg", ["+pay", "PAY-1", "extra-arg"]],
+	])("%s refuses %s, which its usage does not name: exit 2, before any request, the store untouched", async (command, argument, argv) => {
+		const signIn = { client: { client_id: "kept" }, tokens: { access_token: "kept", token_type: "Bearer" } };
+		await storeFor().update(platformKey(), () => signIn);
+		const before = platform.registrations();
+		const opened: string[] = [];
+		const result = await run(argv, {
+			token: null,
+			onOpen: async (url) => {
+				opened.push(url);
+				return false;
+			},
+		});
+		expect(result.code).toBe(ExitCode.USAGE);
+		const error = JSON.parse(result.stderr);
+		expect(error).toMatchObject({ code: "USAGE", retryable: false });
+		expect(error.message).toContain(`'${argument}'`);
+		expect(error.message).toContain(`Usage: circuitninja ${command}`);
+		// Node's own hint to pass the flag after `--` would only be refused again.
+		expect(error.message).not.toContain("'--'");
+		expect(opened).toEqual([]);
+		expect(platform.registrations()).toBe(before);
+		expect(platform.calls).toEqual([]);
+		expect(await storeFor().get(platformKey())).toEqual(signIn);
+	});
+
+	test.each([
+		[["--json", "+logout"]],
+		[["+logout", "--json"]],
+		[["+logout", "--dry-run", "--json"]],
+	])("+logout with the CLI's own flags anywhere on the line still signs out: %p", async (argv) => {
+		await storeFor().update(platformKey(), () => ({ tokens: { access_token: "x", token_type: "Bearer" } }));
+		const result = await run(argv, { token: null });
+		expect(result.code).toBe(ExitCode.OK);
+		expect(JSON.parse(result.stdout)).toEqual({ signed_out: true });
+		expect(await storeFor().get(platformKey())).toEqual({});
+	});
+
 	test("+logout removes the stored sign-in", async () => {
 		const environ = { XDG_CONFIG_HOME: join(home, "config") };
 		const store = new CredentialStore(environ);
